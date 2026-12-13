@@ -1,4 +1,4 @@
-//! Optional WebView2 child window for local project previews.
+//! Embedded browser for web sites and local project previews.
 use eframe::egui::{self, Context};
 use raw_window_handle::HasWindowHandle;
 use std::{
@@ -20,12 +20,16 @@ pub fn configure() {
         }
     }
 }
-pub fn local_url(input: &str) -> Option<String> {
+fn web_url(input: &str) -> Option<String> {
     let s = input.trim();
-    let raw = if s.contains("://") {
+    if s.contains('\\') || s.chars().any(char::is_control) || s.starts_with('/') {
+        return None;
+    }
+    let explicit = s.split(['?', '#']).next()?.contains("://");
+    let raw = if explicit {
         s.to_owned()
     } else {
-        format!("http://{s}")
+        format!("https://{s}")
     };
     let mut url = url::Url::parse(&raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
@@ -39,9 +43,50 @@ pub fn local_url(input: &str) -> Option<String> {
         url::Host::Ipv4(addr) if addr.is_loopback() => {}
         url::Host::Ipv6(addr) if addr.is_loopback() => {}
         url::Host::Ipv4(addr) if addr.is_unspecified() => url.set_host(Some("127.0.0.1")).ok()?,
-        _ => return None,
+        url::Host::Domain(host) if !explicit && !host.contains('.') => return None,
+        _ => return Some(url.into()),
+    }
+    if !explicit {
+        return web_url(&format!("http://{s}"));
     }
     Some(url.into())
+}
+// Only loopback addresses from project output may be opened after a launch.
+fn local_url(input: &str) -> Option<String> {
+    let address = web_url(input)?;
+    let url = url::Url::parse(&address).ok()?;
+    match url.host()? {
+        url::Host::Domain("localhost") => Some(address),
+        url::Host::Ipv4(ip) if ip.is_loopback() => Some(address),
+        url::Host::Ipv6(ip) if ip.is_loopback() => Some(address),
+        _ => None,
+    }
+}
+
+fn requested_site(text: &str) -> Option<String> {
+    let mut address = None;
+    let mut words = text.split_whitespace();
+    let verb = words.next()?.trim_end_matches(',').to_lowercase();
+    if !matches!(verb.as_str(), "открой" | "откройте" | "перейди" | "open") {
+        return None;
+    }
+    for word in words {
+        let word = word.trim_end_matches([',', '.', '!']);
+        match word.to_lowercase().as_str() {
+            "сайт"
+            | "страницу"
+            | "ссылку"
+            | "пожалуйста"
+            | "на"
+            | "в"
+            | "браузере"
+            | "встроенном"
+            | "внутреннем" => continue,
+            _ if address.is_none() => address = Some(web_url(word)?),
+            _ => return None,
+        }
+    }
+    address
 }
 fn link(text: &str) -> Option<String> {
     text.split_whitespace().rev().find_map(|token| {
@@ -78,6 +123,14 @@ pub struct Preview {
     native: Option<Native>,
 }
 impl Preview {
+    pub fn open_request(&mut self, text: &str) -> bool {
+        if let Some(address) = requested_site(text) {
+            self.address = address;
+            self.go();
+            return true;
+        }
+        false
+    }
     pub fn observe(&mut self, text: &str) {
         if let Some(url) = link(text) {
             self.detected = url;
@@ -101,13 +154,13 @@ impl Preview {
         }
     }
     pub fn go(&mut self) {
-        if let Some(url) = local_url(&self.address) {
+        if let Some(url) = web_url(&self.address) {
             self.address.clone_from(&url);
             self.target = Some(url);
             self.error.clear();
             self.open = true;
         } else {
-            self.error = "Нужен локальный HTTP-адрес, например http://localhost:5173".into();
+            self.error = "Введите адрес сайта HTTP или HTTPS без логина и пароля".into();
         }
     }
     pub fn loaded(&self) -> bool {
@@ -179,7 +232,7 @@ impl Preview {
                     .with_permission_handler(|_| wry::PermissionResponse::Deny)
                     .with_download_started_handler(|_, _| false)
                     .with_navigation_handler(move |candidate| {
-                        let allowed = local_url(&candidate).is_some();
+                        let allowed = web_url(&candidate).is_some();
                         if !allowed {
                             let _ = tx.send(Event::Blocked);
                             wake.request_repaint();
@@ -191,7 +244,7 @@ impl Preview {
                         paint.request_repaint();
                     })
                     .with_on_page_load_handler(move |_, url| {
-                        if let Some(addr) = local_url(&url) {
+                        if let Some(addr) = web_url(&url) {
                             let _ = loc.send(Event::Location(addr));
                             repaint.request_repaint();
                         }
@@ -226,7 +279,7 @@ impl Preview {
                     Event::Location(url) => self.address = url,
                     Event::Title(title) => self.title = title,
                     Event::Blocked => {
-                        self.error = "Просмотр доступен только для локальных проектов".into()
+                        self.error = "Переход заблокирован. Разрешены только HTTP и HTTPS".into()
                     }
                 }
                 ctx.request_repaint();
@@ -237,6 +290,39 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn web_navigation() {
+        for (input, expected) in [
+            ("example.com", "https://example.com/"),
+            (
+                "https://www.rust-lang.org/learn",
+                "https://www.rust-lang.org/learn",
+            ),
+            ("http://example.org/a", "http://example.org/a"),
+            ("localhost:443", "http://localhost:443/"),
+            (
+                "example.org/?next=http://localhost",
+                "https://example.org/?next=http://localhost",
+            ),
+        ] {
+            let mut p = Preview::default();
+            p.address = input.into();
+            p.go();
+            assert_eq!(p.target.as_deref(), Some(expected));
+        }
+        for input in [
+            "file:///C:/test",
+            "javascript:alert(1)",
+            "https://user@example.com",
+            "ftp://example.com",
+            "data:text/html,test",
+        ] {
+            assert!(web_url(input).is_none());
+        }
+        assert!(link("https://example.org").is_none());
+        assert!(requested_site("Не открывай https://example.org").is_none());
+        assert!(requested_site("Открой example.org и сравни цены").is_none());
+    }
     #[test]
     fn preview_addresses_and_server_detection() {
         for denied in [

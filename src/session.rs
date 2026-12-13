@@ -490,6 +490,27 @@ impl Session {
             return;
         }
         self.error.clear();
+        if self.photos.empty() && self.skills.selected.is_none() {
+            if self.preview.open_request(&self.draft) {
+                self.draft.clear();
+                return;
+            }
+            if !self.p.chat && !self.preview.awaiting {
+                let request = self.draft.trim().to_lowercase();
+                if matches!(
+                    request.trim_end_matches(['.', '!']),
+                    "открой сайт" | "открой локальный сайт" | "запусти и открой сайт"
+                ) {
+                    if request.starts_with("открой") && !self.preview.detected.is_empty() {
+                        self.preview.show_detected();
+                        self.draft.clear();
+                        return;
+                    }
+                    self.preview.detected.clear();
+                    self.preview.awaiting = true;
+                }
+            }
+        }
         self.busy = true;
         self.live.begin();
         self.queue = std::mem::take(&mut self.draft);
@@ -581,6 +602,8 @@ impl Session {
                 if let Some(prompt) = self.p.study.prompt() {
                     input.push(json!({"type":"text","text":prompt,"text_elements":[]}));
                 }
+            } else if self.preview.awaiting {
+                input.push(json!({"type":"text","text":"Для встроенного браузера Nexora верни точный URL работающего локального сайта с localhost или 127.0.0.1. Системный браузер не запускай.","text_elements":[]}));
             } else if let Some(skill) = &self.queued_skill {
                 input.push(skill.clone());
             }
@@ -1089,6 +1112,32 @@ mod tests {
             chat["input"][1]["text"].as_str().unwrap()
         ));
         assert_eq!(t.messages[0]["content"].as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn open_project_on_first_request() {
+        let mut t = Session::new(Profile::new());
+        t.state = State::Ready;
+        t.p.chat = false;
+        t.draft = "Открой сайт".into();
+        t.submit();
+        assert!(t.preview.awaiting);
+        t.preview.observe("http://localhost:3000/");
+        t.preview.observe("https://example.com");
+        t.preview.finish_launch(true);
+        assert!(t.preview.open);
+        assert_eq!(t.preview.address, "http://localhost:3000/");
+    }
+    #[test]
+    fn open_site_in_both_modes_without_model_turn() {
+        for chat in [false, true] {
+            let mut t = Session::new(Profile::new());
+            t.p.chat = chat;
+            t.state = State::Ready;
+            t.draft = "Открой сайт example.org/News".into();
+            t.submit();
+            assert!(t.preview.open && !t.busy && t.draft.is_empty());
+            assert_eq!(t.preview.address, "https://example.org/News");
+        }
     }
     #[test]
     fn image_only_submit_recovers_only_into_empty_draft() {

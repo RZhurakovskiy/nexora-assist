@@ -1875,28 +1875,26 @@ fn composer(ui: &mut Ui, t: &mut Session) {
                     ui.add_enabled_ui(!t.busy, |ui| study_menu(ui, t));
                 } else {
                     ui.add_enabled_ui(!t.busy, |ui| folder_button(ui, t, false));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let detected = !t.preview.detected.is_empty();
-                        if ui
-                            .add(
-                                Button::new(label(
-                                    if detected {
-                                        "Открыть сайт"
-                                    } else {
-                                        "Браузер"
-                                    },
-                                    14.,
-                                    colors.accent,
-                                ))
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            Button::new(label("Браузер", 14., colors.accent))
                                 .corner_radius(9)
                                 .fill(colors.selected),
-                            )
-                            .on_hover_text(if detected {
-                                &t.preview.detected
-                            } else {
-                                "Открыть локальный проект внутри Nexora Assist"
-                            })
-                            .clicked()
+                        )
+                        .on_hover_text("Открыть встроенный браузер")
+                        .clicked()
+                    {
+                        t.preview.open = true;
+                        ui.ctx().request_repaint();
+                    }
+                    if !t.p.chat {
+                        if !t.preview.detected.is_empty()
+                            && ui
+                                .button("Открыть сайт")
+                                .on_hover_text(&t.preview.detected)
+                                .clicked()
                         {
                             t.preview.show_detected();
                             ui.ctx().request_repaint();
@@ -1909,8 +1907,8 @@ fn composer(ui: &mut Ui, t: &mut Session) {
                             t.skills.status.clear();
                             t.refresh_skills();
                         }
-                    });
-                }
+                    }
+                });
             });
             if !t.p.chat && t.p.project.is_none() {
                 ui.label(label("Сейчас в папке профиля", 12., colors.dim))
@@ -1994,7 +1992,14 @@ fn browser_panel(ui: &mut Ui, t: &mut Session) {
     let colors = Palette::ui(ui);
     let b = &mut t.preview;
     ui.horizontal(|ui| {
-        if ui.button("К задаче").clicked() {
+        if ui
+            .button(if t.p.chat {
+                "К чату"
+            } else {
+                "К задаче"
+            })
+            .clicked()
+        {
             b.open = false;
         }
         for (action, icon, desc) in [
@@ -2015,7 +2020,7 @@ fn browser_panel(ui: &mut Ui, t: &mut Session) {
         }
         let addr = ui.add(
             TextEdit::singleline(&mut b.address)
-                .hint_text("http://localhost:5173")
+                .hint_text("example.com или localhost:5173")
                 .desired_width((ui.available_width() - 107.).max(95.))
                 .margin(vec2(8., 6.)),
         );
@@ -2039,9 +2044,10 @@ fn browser_panel(ui: &mut Ui, t: &mut Session) {
     if !b.loaded() {
         ui.vertical_centered(|ui|{
             ui.add_space((ui.available_height()*0.32).max(0.));
-            ui.label(title("Браузер проекта",23.));
-            ui.label(label("Введите локальный адрес или запустите проект через Codex.",14.,colors.dim));
+            ui.label(title("Встроенный браузер",23.));
+            ui.label(label("Введите адрес сайта и нажмите Enter.",14.,colors.dim));
             ui.add_space(12.);
+            if t.p.chat { return; }
             let can=t.p.project.is_some() && !t.busy && t.draft.trim().is_empty() && t.photos.empty() && t.skills.selected.is_none();
             if ui.add_enabled(can,Button::new(label("Запустить через Codex",15.,Color32::WHITE)).fill(colors.primary).corner_radius(10).min_size(vec2(210.,38.)))
                 .on_disabled_hover_text("Выберите папку проекта, завершите задачу и освободите поле ввода").clicked(){
@@ -2055,7 +2061,7 @@ fn browser_panel(ui: &mut Ui, t: &mut Session) {
     }
 }
 fn chat(ui: &mut Ui, t: &mut Session) {
-    if !t.p.chat && t.preview.open {
+    if t.preview.open {
         browser_panel(ui, t);
         return;
     }

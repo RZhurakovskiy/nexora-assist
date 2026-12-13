@@ -94,7 +94,7 @@ impl Desk {
                     frame,
                     ctx,
                     &path,
-                    visible && i == self.active && t.state == State::Ready && !t.p.chat,
+                    visible && i == self.active && t.state == State::Ready,
                 );
             }
         }
