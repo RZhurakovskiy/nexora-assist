@@ -1,0 +1,9 @@
+/target/
+/dist/
+/engine/
+/.local/
+*.log
+*.pdb
+**/auth.json
+**/profiles.json
+.env*

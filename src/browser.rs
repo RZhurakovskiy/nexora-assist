@@ -1,0 +1,260 @@
+//! Optional WebView2 child window for local project previews.
+use eframe::egui::{self, Context};
+use raw_window_handle::HasWindowHandle;
+use std::{
+    path::Path,
+    sync::mpsc::{self, Receiver},
+};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+
+pub fn configure() {
+    if let Ok(exe) = std::env::current_exe() {
+        let folder = exe.with_file_name("browser");
+        if folder.join("msedgewebview2.exe").is_file() {
+            std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", folder);
+        }
+    }
+}
+pub fn local_url(input: &str) -> Option<String> {
+    let s = input.trim();
+    let raw = if s.contains("://") {
+        s.to_owned()
+    } else {
+        format!("http://{s}")
+    };
+    let mut url = url::Url::parse(&raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    match url.host()? {
+        url::Host::Domain("localhost") => {}
+        url::Host::Ipv4(addr) if addr.is_loopback() => {}
+        url::Host::Ipv6(addr) if addr.is_loopback() => {}
+        url::Host::Ipv4(addr) if addr.is_unspecified() => url.set_host(Some("127.0.0.1")).ok()?,
+        _ => return None,
+    }
+    Some(url.into())
+}
+fn link(text: &str) -> Option<String> {
+    text.split_whitespace().rev().find_map(|token| {
+        let start = token.rfind("http://").or_else(|| token.rfind("https://"))?;
+        let raw = token[start..]
+            .split(['\x1b', '\x60', '"', '\'', '<', '>'])
+            .next()?
+            .trim_end_matches(['.', ',', ')', ';', ':', '!']);
+        local_url(raw)
+    })
+}
+enum Event {
+    Location(String),
+    Title(String),
+    Blocked,
+}
+struct Native {
+    view: WebView,
+    _context: WebContext,
+    events: Receiver<Event>,
+    bounds: wry::Rect,
+    visible: bool,
+}
+#[derive(Default)]
+pub struct Preview {
+    pub open: bool,
+    pub address: String,
+    pub title: String,
+    pub error: String,
+    pub awaiting: bool,
+    pub detected: String,
+    pub area: Option<egui::Rect>,
+    target: Option<String>,
+    native: Option<Native>,
+}
+impl Preview {
+    pub fn observe(&mut self, text: &str) {
+        if let Some(url) = link(text) {
+            self.detected = url;
+        }
+    }
+    pub fn finish_launch(&mut self, success: bool) {
+        if std::mem::take(&mut self.awaiting) && success {
+            if self.detected.is_empty() {
+                self.error = "Адрес сервера не найден. Укажите его вручную.".into();
+                self.open = true;
+            } else {
+                self.show_detected();
+            }
+        }
+    }
+    pub fn show_detected(&mut self) {
+        self.open = true;
+        if !self.detected.is_empty() {
+            self.address.clone_from(&self.detected);
+            self.go();
+        }
+    }
+    pub fn go(&mut self) {
+        if let Some(url) = local_url(&self.address) {
+            self.address.clone_from(&url);
+            self.target = Some(url);
+            self.error.clear();
+            self.open = true;
+        } else {
+            self.error = "Нужен локальный HTTP-адрес, например http://localhost:5173".into();
+        }
+    }
+    pub fn loaded(&self) -> bool {
+        self.native.is_some()
+    }
+    pub fn navigate(&mut self, action: i8) {
+        if let Some(n) = &self.native {
+            let result = match action {
+                -1 => n.view.go_back(),
+                1 => n.view.go_forward(),
+                _ => n.view.reload(),
+            };
+            if result.is_err() {
+                self.error = "Не удалось перейти к странице".into();
+            }
+        }
+    }
+    pub fn sync(&mut self, host: &impl HasWindowHandle, ctx: &Context, dir: &Path, visible: bool) {
+        let Some(area) = self.area.take().filter(|_| visible && self.open) else {
+            if let Some(n) = self.native.as_mut().filter(|n| n.visible) {
+                let _ = n.view.set_visible(false);
+                n.visible = false;
+            }
+            return;
+        };
+        let scale = ctx.pixels_per_point();
+        let bounds = wry::Rect {
+            position: wry::dpi::PhysicalPosition::new(
+                (area.left() * scale).round() as i32,
+                (area.top() * scale).round() as i32,
+            )
+            .into(),
+            size: wry::dpi::PhysicalSize::new(
+                (area.width() * scale).round().max(1.) as u32,
+                (area.height() * scale).round().max(1.) as u32,
+            )
+            .into(),
+        };
+        if let Some(url) = self.target.take() {
+            if let Some(n) = &self.native {
+                if let Err(e) = n.view.load_url(&url) {
+                    self.error = e.to_string();
+                }
+            } else {
+                let (tx, events) = mpsc::channel();
+                let mut context = WebContext::new(Some(dir.to_owned()));
+                let loc = tx.clone();
+                let title = tx.clone();
+                let repaint = ctx.clone();
+                let paint = ctx.clone();
+                let wake = ctx.clone();
+                let view = WebViewBuilder::new_with_web_context(&mut context)
+                    .with_bounds(bounds)
+                    .with_url(&url)
+                    .with_focused(false)
+                    .with_incognito(true)
+                    .with_general_autofill_enabled(false)
+                    .with_default_context_menus(false)
+                    .with_browser_accelerator_keys(false)
+                    .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+                    .with_permission_handler(|_| wry::PermissionResponse::Deny)
+                    .with_download_started_handler(|_, _| false)
+                    .with_navigation_handler(move |candidate| {
+                        let allowed = local_url(&candidate).is_some();
+                        if !allowed {
+                            let _ = tx.send(Event::Blocked);
+                            wake.request_repaint();
+                        }
+                        allowed
+                    })
+                    .with_document_title_changed_handler(move |text| {
+                        let _ = title.send(Event::Title(text));
+                        paint.request_repaint();
+                    })
+                    .with_on_page_load_handler(move |_, url| {
+                        if let Some(addr) = local_url(&url) {
+                            let _ = loc.send(Event::Location(addr));
+                            repaint.request_repaint();
+                        }
+                    })
+                    .build_as_child(host);
+                match view {
+                    Ok(view) => {
+                        self.native = Some(Native {
+                            view,
+                            _context: context,
+                            events,
+                            bounds,
+                            visible: true,
+                        })
+                    }
+                    Err(e) => {
+                        self.error = format!("Браузер не запустился. Проверьте папку browser. {e}")
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+        if let Some(n) = &mut self.native {
+            if n.bounds != bounds {
+                let _ = n.view.set_bounds(bounds);
+                n.bounds = bounds;
+            }
+            if !n.visible {
+                let _ = n.view.set_visible(true);
+                n.visible = true;
+            }
+            for event in n.events.try_iter() {
+                match event {
+                    Event::Location(url) => self.address = url,
+                    Event::Title(title) => self.title = title,
+                    Event::Blocked => {
+                        self.error = "Просмотр доступен только для локальных проектов".into()
+                    }
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preview_addresses_and_server_detection() {
+        for denied in [
+            "file:///C:/test",
+            "https://example.com",
+            "http://localhost.example.com",
+            "http://localhost@example.com",
+            "https://user@localhost/",
+            "javascript:alert(1)",
+            "http://192.168.1.1:8000",
+        ] {
+            assert!(local_url(denied).is_none());
+        }
+        assert_eq!(
+            local_url("localhost:5173").unwrap(),
+            "http://localhost:5173/"
+        );
+        assert_eq!(
+            local_url("http://[::1]:8000/index").unwrap(),
+            "http://[::1]:8000/index"
+        );
+        let mut p = Preview::default();
+        p.observe("Local: http://0.0.0.0:5173/\x1b[0m");
+        assert!(!p.open);
+        assert_eq!(p.detected, "http://127.0.0.1:5173/");
+        p.awaiting = true;
+        p.observe("Готово [сайт](http://localhost:3123/app).");
+        p.finish_launch(true);
+        assert!(p.open);
+        assert_eq!(p.address, "http://localhost:3123/app");
+    }
+}
