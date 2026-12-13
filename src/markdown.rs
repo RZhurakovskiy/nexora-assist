@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn tables_code_and_lists_fit_a_narrow_viewport() {
         let ctx = Context::default();
-        crate::ui::setup(&ctx);
+        crate::ui::setup(&ctx, Default::default());
         let src="# Пример 💡\n\n> Цитата\n\n1. Один\n2. Два\n    - [x] Этап\n\n| A | B | C |\n|:-|:-:|-:|\n|один|два|три|\n\n```rust\nfn main(){println!(\"**a**\");}\n```\n\n[сайт](https://example.org/)";
         for theme in [Theme::Light, Theme::Dark] {
             ctx.set_theme(theme);

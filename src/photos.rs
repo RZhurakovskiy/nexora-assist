@@ -4,12 +4,56 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use std::{
     io::Cursor,
     path::PathBuf,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        mpsc::{self, Receiver, TryRecvError},
+        Arc, OnceLock,
+    },
 };
 
 const MAX_FILES: usize = 4;
 const MAX_INPUT: u64 = 32 * 1024 * 1024;
 const MAX_PIXELS: u64 = 50_000_000;
+
+// egui-winit consumes Ctrl+V on key-down, even for a non-text clipboard.
+#[cfg(windows)]
+thread_local! {
+    pub(super) static PASTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(windows)]
+pub fn watch_paste(message: *const std::ffi::c_void) -> bool {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_V},
+        WindowsAndMessaging::{MSG, WM_KEYDOWN},
+    };
+    // winit passes a pointer to the current MSG on the window thread.
+    let msg = unsafe { &*message.cast::<MSG>() };
+    if msg.message == WM_KEYDOWN
+        && msg.wParam == VK_V as usize
+        && msg.lParam & (1 << 30) == 0
+        && unsafe { GetKeyState(VK_CONTROL as i32) } < 0
+    {
+        PASTE.set(true);
+    }
+    false
+}
+#[cfg(windows)]
+pub fn paste_input(input: &mut eframe::egui::RawInput) {
+    use eframe::egui::{Event, Key, Modifiers};
+    if PASTE.replace(false)
+        && input.focused
+        && !input.events.iter().any(|e| matches!(e, Event::Paste(_)))
+    {
+        for pressed in [true, false] {
+            input.events.push(Event::Key {
+                key: Key::Paste,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            });
+        }
+    }
+}
 pub struct Photo {
     pub name: String,
     pub url: String,
@@ -23,6 +67,25 @@ pub struct Photos {
 enum Source {
     Path(PathBuf),
     Clipboard,
+}
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(super) static TEST_CLIPBOARD: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) };
+}
+
+fn clipboard_image(
+    mut read: impl FnMut() -> Result<arboard::ImageData<'static>, arboard::Error>,
+) -> Result<arboard::ImageData<'static>, arboard::Error> {
+    // Screenshot tools may still own the clipboard when the shortcut arrives.
+    for delay in [25, 50, 100] {
+        match read() {
+            Err(arboard::Error::ClipboardOccupied | arboard::Error::ContentNotAvailable) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay))
+            }
+            result => return result,
+        }
+    }
+    read()
 }
 fn read_path(path: PathBuf) -> Result<(String, DynamicImage), String> {
     let name = path
@@ -71,16 +134,182 @@ fn encode((name, mut img): (String, DynamicImage), ctx: &Context) -> Result<Phot
         "data:image/{mime};base64,{}",
         STANDARD.encode(data.into_inner())
     );
-    let preview = img.thumbnail(144, 112).into_rgba8();
-    let thumb = ctx.load_texture(
+    let thumb = thumbnail(img, ctx);
+    Ok(Photo { name, url, thumb })
+}
+fn thumbnail(img: DynamicImage, ctx: &Context) -> TextureHandle {
+    scaled_texture(img, ctx, 480, 320)
+}
+fn scaled_texture(img: DynamicImage, ctx: &Context, w: u32, h: u32) -> TextureHandle {
+    let preview = img.thumbnail(w, h).into_rgba8();
+    ctx.load_texture(
         "photo",
         ColorImage::from_rgba_unmultiplied(
             [preview.width() as usize, preview.height() as usize],
             preview.as_raw(),
         ),
         TextureOptions::LINEAR,
-    );
-    Ok(Photo { name, url, thumb })
+    )
+}
+pub type Preview = Arc<OnceLock<Option<TextureHandle>>>;
+pub type Previews = std::collections::HashMap<String, Vec<Preview>>;
+
+fn decode_preview(url: &str, ctx: &Context) -> Option<TextureHandle> {
+    let (header, body) = url.split_once(',')?;
+    if !matches!(header, "data:image/png;base64" | "data:image/jpeg;base64")
+        || body.len() > (MAX_INPUT * 4 / 3 + 4) as usize
+    {
+        return None;
+    }
+    let bytes = STANDARD.decode(body).ok()?;
+    let decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return None;
+    }
+    Some(thumbnail(DynamicImage::from_decoder(decoder).ok()?, ctx))
+}
+
+enum ThumbnailSource {
+    Data(String),
+    Screenshot(PathBuf, String),
+}
+type Job = (
+    std::sync::Weak<OnceLock<Option<TextureHandle>>>,
+    ThumbnailSource,
+);
+
+fn project_image(root: &std::path::Path, name: &str, ctx: &Context) -> Option<TextureHandle> {
+    let root = root.canonicalize().ok()?;
+    let folder = root.join("screenshots");
+    let file = folder.join(name).canonicalize().ok()?;
+    if file.parent()? != folder {
+        return None;
+    }
+    let (_, img) = read_path(file).ok()?;
+    Some(scaled_texture(img, ctx, 1280, 900))
+}
+
+fn project_jobs(
+    project: &std::path::Path,
+    item: &serde_json::Value,
+    previews: &mut Previews,
+    jobs: &mut Vec<Job>,
+) {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let (Some(id), Some(text)) = (item["id"].as_str(), item["text"].as_str()) else {
+        return;
+    };
+    if item["type"] != "agentMessage" || !text.contains("screenshots/") {
+        return;
+    }
+    let mut images = Vec::new();
+    for event in Parser::new(text) {
+        let Event::Start(Tag::Image { dest_url, .. }) = event else {
+            continue;
+        };
+        let Some(name) = dest_url.strip_prefix("screenshots/") else {
+            continue;
+        };
+        // A single, portable filename. No URLs, absolute paths or parent traversal.
+        if !name.starts_with("nexora-")
+            || !name.ends_with(".png")
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            continue;
+        }
+        let slot = Preview::default();
+        jobs.push((
+            Arc::downgrade(&slot),
+            ThumbnailSource::Screenshot(project.to_owned(), name.to_owned()),
+        ));
+        images.push(slot);
+        if images.len() == MAX_FILES {
+            break;
+        }
+    }
+    if !images.is_empty() {
+        previews.insert(id.to_owned(), images);
+    }
+}
+
+pub fn agent_images(
+    ctx: &Context,
+    project: &std::path::Path,
+    item: &serde_json::Value,
+    previews: &mut Previews,
+) {
+    let mut jobs = Vec::new();
+    project_jobs(project, item, previews, &mut jobs);
+    run_jobs(ctx, jobs);
+}
+
+pub fn restore(
+    ctx: &Context,
+    previews: &mut Previews,
+    result: &mut serde_json::Value,
+    project: Option<&std::path::Path>,
+) {
+    let mut jobs = Vec::new();
+    for turn in result["data"].as_array_mut().into_iter().flatten() {
+        for item in turn["items"].as_array_mut().into_iter().flatten() {
+            if let Some(root) = project {
+                project_jobs(root, item, previews, &mut jobs);
+            }
+            if item["type"] != "userMessage" {
+                continue;
+            }
+            let Some(id) = item["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let mut images = Vec::new();
+            for part in item["content"].as_array_mut().into_iter().flatten() {
+                if !matches!(part["type"].as_str(), Some("image" | "localImage")) {
+                    continue;
+                }
+                let slot = Preview::default();
+                if let Some(serde_json::Value::String(url)) = part.get_mut("url") {
+                    jobs.push((
+                        Arc::downgrade(&slot),
+                        ThumbnailSource::Data(std::mem::take(url)),
+                    ));
+                } else {
+                    let _ = slot.set(None);
+                }
+                images.push(slot);
+            }
+            if !images.is_empty() {
+                previews.insert(id, images);
+            }
+        }
+    }
+    run_jobs(ctx, jobs);
+}
+fn run_jobs(ctx: &Context, jobs: Vec<Job>) {
+    if !jobs.is_empty() {
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for (slot, source) in jobs {
+                if let Some(slot) = slot.upgrade() {
+                    let image = match source {
+                        ThumbnailSource::Data(url) => decode_preview(&url, &ctx),
+                        ThumbnailSource::Screenshot(root, name) => {
+                            project_image(&root, &name, &ctx)
+                        }
+                    };
+                    let _ = slot.set(image);
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
 }
 impl Photos {
     pub fn loading(&self) -> bool {
@@ -102,6 +331,10 @@ impl Photos {
         self.start(ctx, paths.into_iter().map(Source::Path).collect(), false)
     }
     pub fn paste(&mut self, ctx: &Context, shortcut: bool) -> Result<(), String> {
+        #[cfg(all(test, windows))]
+        if let Some(path) = TEST_CLIPBOARD.take() {
+            return self.paths(ctx, vec![path]);
+        }
         self.start(ctx, vec![Source::Clipboard], shortcut)
     }
     fn start(&mut self, ctx: &Context, sources: Vec<Source>, shortcut: bool) -> Result<(), String> {
@@ -137,7 +370,7 @@ impl Photos {
                         if shortcut && clip.get_text().is_ok_and(|s| !s.is_empty()) {
                             return Err(String::new());
                         }
-                        let data = clip.get_image().map_err(|_| {
+                        let data = clipboard_image(|| clip.get_image()).map_err(|_| {
                             if shortcut {
                                 String::new()
                             } else {
@@ -191,6 +424,31 @@ impl Photos {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_screenshot_links_are_scoped() {
+        let mut images = Previews::new();
+        let mut jobs = Vec::new();
+        let item = serde_json::json!({"id":"agent","type":"agentMessage","text":"![1](https://example.com/screenshots/nexora-secret.png) ![2](screenshots/nexora-../../other.png) ![3](screenshots/private.png) `![4](screenshots/nexora-code.png)`"});
+        project_jobs(std::path::Path::new("."), &item, &mut images, &mut jobs);
+        assert!(jobs.is_empty());
+    }
+    #[test]
+    fn retry_busy_clipboard_once() {
+        let mut calls = 0;
+        let data = clipboard_image(|| {
+            calls += 1;
+            if calls == 1 {
+                return Err(arboard::Error::ClipboardOccupied);
+            }
+            Ok(arboard::ImageData {
+                width: 1,
+                height: 1,
+                bytes: vec![0; 4].into(),
+            })
+        })
+        .unwrap();
+        assert_eq!((calls, data.width), (2, 1));
+    }
     #[test]
     fn png_payload_does_not_send_filename() {
         let ctx = Context::default();

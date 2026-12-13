@@ -30,7 +30,7 @@ fn trim_output(s: &mut String) {
         s.replace_range(..start, "…\n");
     }
 }
-// The transcript displays a marker. Keep encoded photo data out of its frame cache.
+// The session holds thumbnails separately. Keep encoded data out of the transcript.
 fn display_content(content: &Value) -> Value {
     match content.as_array() {
         Some(parts) => Value::Array(

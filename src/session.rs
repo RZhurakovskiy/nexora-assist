@@ -161,6 +161,7 @@ impl SharedHistory {
 #[derive(Default)]
 pub struct Session {
     pub photos: crate::photos::Photos,
+    pub thumbnails: crate::photos::Previews,
     sending_photos: Vec<crate::photos::Photo>,
     pub skills: crate::skills::Skills,
     queued_skill: Option<Value>,
@@ -233,6 +234,7 @@ impl Session {
         self.thread.clear();
         self.turn.clear();
         self.messages.clear();
+        self.thumbnails.clear();
         self.live = Default::default();
         self.preview = Default::default();
         self.threads.clear();
@@ -388,6 +390,8 @@ impl Session {
             p["config"] = json!({"web_search":"disabled","include_environment_context":false,
                 "features":{"shell_tool":false,"unified_exec":false,"code_mode":false,
                     "multi_agent":false,"apply_patch_freeform":false}});
+        } else {
+            p["developerInstructions"]=json!("When the user asks for screenshots of the project, capture only the requested project UI using available tools, never the entire desktop. Save up to four actual screenshots in the project directory under screenshots/ with unique filenames like nexora-<unique-id>.png (ASCII letters, digits and hyphens). Verify the files with view_image if available. Embed each in the final reply using Markdown ![caption](screenshots/nexora-<unique-id>.png) with the actual relative path and no leading ./ so Nexora can display it. If capture is impossible, explain the reason. Never fabricate a screenshot.");
         }
         p
     }
@@ -402,6 +406,7 @@ impl Session {
         self.turn.clear();
         self.error.clear();
         self.messages.clear();
+        self.thumbnails.clear();
         self.live = Default::default();
         self.preview = Default::default();
         self.next_page = None;
@@ -524,6 +529,15 @@ impl Session {
             self.queue = "Опиши приложенное изображение.".into();
         }
         let id = Uuid::new_v4().to_string();
+        if !self.sending_photos.is_empty() {
+            self.thumbnails.insert(
+                id.clone(),
+                self.sending_photos
+                    .iter()
+                    .map(|p| std::sync::Arc::new(std::sync::OnceLock::from(Some(p.thumb.clone()))))
+                    .collect(),
+            );
+        }
         let mut local = vec![json!({"type":"text","text":self.queue})];
         for _ in &self.sending_photos {
             local.push(json!({"type":"image"}));
@@ -702,11 +716,11 @@ impl Session {
             let Some(v) = self.engine.as_ref().and_then(Engine::read) else {
                 return;
             };
-            self.handle(v);
+            self.handle(v, ctx);
         }
         ctx.request_repaint();
     }
-    fn handle(&mut self, v: Value) {
+    fn handle(&mut self, mut v: Value, ctx: &egui::Context) {
         if let Some(method) = v["method"].as_str() {
             let p = &v["params"];
             if !v["id"].is_null() {
@@ -717,7 +731,17 @@ impl Session {
                     _=>self.send(json!({"id":v["id"],"error":{"code":-32601,"message":"Unsupported client request"}}))
                 }
             } else {
-                self.event(method, p)
+                self.event(method, p);
+                if method == "item/completed"
+                    && !self.p.chat
+                    && p["threadId"] == self.thread
+                    && !self.turn.is_empty()
+                    && p["turnId"] == self.turn
+                    && p["item"]["type"] == "agentMessage"
+                {
+                    let project = self.project_path().to_owned();
+                    crate::photos::agent_images(ctx, &project, &p["item"], &mut self.thumbnails);
+                }
             }
         } else if let Some(method) = v["id"].as_u64().and_then(|id| self.pending.remove(&id)) {
             if method == "skills/list" {
@@ -735,6 +759,15 @@ impl Session {
                     self.shared.receive(&v);
                 }
             } else if v["error"].is_null() {
+                if method == "thread/turns/list" {
+                    let project = (!self.p.chat).then(|| self.project_path().to_owned());
+                    crate::photos::restore(
+                        ctx,
+                        &mut self.thumbnails,
+                        &mut v["result"],
+                        project.as_deref(),
+                    );
+                }
                 self.answer(method, &v["result"])
             } else {
                 self.fail(method, s(&v["error"]["message"]))
@@ -779,6 +812,9 @@ impl Session {
         let matches = item["clientId"] == *id
             || (item["clientId"].is_null() && item["content"][0]["text"] == self.queue);
         if matches {
+            if let Some(images) = self.thumbnails.remove(id) {
+                self.thumbnails.insert(s(&item["id"]), images);
+            }
             if let Some(v) = self.messages.iter_mut().rev().find(|v| v["id"] == *id) {
                 v["id"] = item["id"].clone();
             }
@@ -987,6 +1023,57 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effort_picker_uses_pointer_and_changes_level() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        let mut desk = crate::Desk::new(&ctx, std::env::temp_dir(), Default::default());
+        let mut t = Session::new(Profile::new());
+        t.state = State::Ready;
+        t.answer("model/list",&json!({"data":[{"model":"test","isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"low"}]}]}));
+        desk.tabs.push(t);
+        let mut frame = |events| {
+            ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(840., 540.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| desk.render(ctx),
+            )
+        };
+        for caption in ["Средний", "Быстрый"] {
+            frame(vec![]);
+            let scene = frame(vec![]);
+            let pos = scene
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(txt) if txt.galley.text() == caption => {
+                        Some(txt.pos + txt.galley.size() / 2.)
+                    }
+                    _ => None,
+                })
+                .expect("level visible");
+            let hovered = frame(vec![Event::PointerMoved(pos)]);
+            assert_eq!(
+                hovered.platform_output.cursor_icon,
+                egui::CursorIcon::PointingHand
+            );
+            for pressed in [true, false] {
+                frame(vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+        assert_eq!(desk.tabs[0].effort(), Some("low"));
+    }
     #[test]
     fn permissions_reset_on_new_thread_and_lock_during_work() {
         let mut t = Session::new(Profile::new());
@@ -1258,7 +1345,7 @@ mod tests {
         );
         assert!(t.messages.is_empty());
         for thread in ["profile-A", "profile-B"] {
-            t.handle(json!({"method":"item/commandExecution/requestApproval","id":13,"params":{"threadId":thread,"turnId":"a"}}));
+            t.handle(json!({"method":"item/commandExecution/requestApproval","id":13,"params":{"threadId":thread,"turnId":"a"}}), &egui::Context::default());
         }
         assert_eq!(t.approvals.len(), 1);
         assert_eq!(t.approvals[0]["params"]["threadId"], "profile-A");

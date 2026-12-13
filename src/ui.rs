@@ -34,7 +34,8 @@ fn short(st: &str, max: usize) -> String {
     }
     t
 }
-pub fn setup(ctx: &Context) {
+pub fn setup(ctx: &Context, face: theme::Typeface) {
+    let (body, heading) = face.files();
     let mut fonts = FontDefinitions::default();
     #[cfg(windows)]
     let dir =
@@ -42,8 +43,8 @@ pub fn setup(ctx: &Context) {
     #[cfg(not(windows))]
     let dir = PathBuf::from("/usr/share/fonts/truetype/dejavu");
     for (name, file, family) in [
-        ("body", "segoeui.ttf", FontFamily::Proportional),
-        ("bold", "seguisb.ttf", FontFamily::Name("bold".into())),
+        ("body", body, FontFamily::Proportional),
+        ("bold", heading, FontFamily::Name("bold".into())),
         ("icons", "segmdl2.ttf", FontFamily::Name("icons".into())),
         ("code", "consola.ttf", FontFamily::Monospace),
     ] {
@@ -52,7 +53,7 @@ pub fn setup(ctx: &Context) {
         } else {
             match name {
                 "code" => "DejaVuSansMono.ttf",
-                "bold" => "DejaVuSans-Bold.ttf",
+                "bold" | "body" => file,
                 _ => "DejaVuSans.ttf",
             }
         };
@@ -512,7 +513,7 @@ fn tab(ui: &mut Ui, t: &Session, selected: bool, i: usize) -> bool {
     .on_hover_cursor(CursorIcon::PointingHand)
     .clicked()
 }
-fn header(ui: &mut Ui, current: &mut Appearance, t: Option<&mut Session>) -> Option<Response> {
+fn header(ui: &mut Ui, footer: &mut Option<Footer>, t: Option<&mut Session>) -> Option<Response> {
     let colors = Palette::ui(ui);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.), Sense::hover());
     mark(ui.painter(), r.left_center() + vec2(32., 0.), 15.);
@@ -583,50 +584,29 @@ fn header(ui: &mut Ui, current: &mut Appearance, t: Option<&mut Session>) -> Opt
         Vec2::splat(34.),
     );
     let button = ui
-        .interact(area, ui.make_persistent_id("theme-trigger"), Sense::click())
+        .interact(
+            area,
+            ui.make_persistent_id("settings-trigger"),
+            Sense::click(),
+        )
         .on_hover_cursor(CursorIcon::PointingHand);
-    let id = Id::new("theme-menu");
     if button.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(id));
+        *footer = Some(Footer::Settings);
+        ui.ctx().request_repaint();
     }
-    let open = ui.memory(|m| m.is_popup_open(id));
-    if open || button.hovered() || button.has_focus() {
-        ui.painter().rect_filled(area, 9, colors.hover);
+    let active = button.hovered() || button.has_focus() || *footer == Some(Footer::Settings);
+    if active {
+        ui.painter().rect_filled(area, 9, colors.selected);
     }
-    let ink = if open || button.hovered() {
-        colors.accent
-    } else {
-        colors.dim
-    };
-    let icon = match current {
-        Appearance::Dark => icon_for("\u{e708}", "☾"),
-        Appearance::Light => icon_for("\u{e706}", "☀"),
-        Appearance::System => icon_for("\u{e7f4}", "▣"),
-    };
-    ui.painter()
-        .text(area.center(), Align2::CENTER_CENTER, icon, symbol(17.), ink);
-    let button = button.on_hover_text("Тема");
-    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Тема"));
-    popup::popup_below_widget(
-        ui,
-        id,
-        &button,
-        popup::PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.set_width(196.);
-            ui.spacing_mut().item_spacing.y = 2.;
-            for (choice, caption, glyph) in [
-                (Appearance::Dark, "Тёмная", icon_for("\u{e708}", "☾")),
-                (Appearance::Light, "Светлая", icon_for("\u{e706}", "☀")),
-                (Appearance::System, "Системная", icon_for("\u{e7f4}", "▣")),
-            ] {
-                if menu_item(ui, choice == *current, glyph, caption, &[]) {
-                    *current = choice;
-                    ui.memory_mut(|m| m.close_popup());
-                }
-            }
-        },
+    ui.painter().text(
+        area.center(),
+        Align2::CENTER_CENTER,
+        icon_for("\u{e713}", "⚙"),
+        symbol(18.),
+        if active { colors.accent } else { colors.dim },
     );
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Настройки"));
+    button.on_hover_text("Настройки · тема и шрифт");
     profile
 }
 fn menu_item(ui: &mut Ui, selected: bool, glyph: &str, name: &str, lines: &[&str]) -> bool {
@@ -1080,7 +1060,7 @@ impl Desk {
             .show_separator_line(false)
             .frame(Frame::new().fill(colors.bg))
             .show(ctx, |ui| {
-                if let Some(b) = header(ui, &mut self.appearance, self.tabs.get_mut(self.active)) {
+                if let Some(b) = header(ui, &mut self.footer, self.tabs.get_mut(self.active)) {
                     let id = Id::new("accounts-pop");
                     if b.clicked() {
                         ui.memory_mut(|m| m.toggle_popup(id));
@@ -1133,7 +1113,7 @@ impl Desk {
                         concat!(
                             "Nexora Assist  ",
                             env!("CARGO_PKG_VERSION"),
-                            "     ·     Независимый клиент Codex"
+                            "     ·     Чат и Codex"
                         ),
                         font(12.),
                         colors.dim,
@@ -1258,17 +1238,21 @@ impl Desk {
                 ui.set_width(380.);
                 ui.label(title("Управление профилем",21.));
                 ui.label(label(format!("{}  {}",t.p.email,t.p.workspace),14.,colors.dim));
-                ui.add_space(6.);
-                ui.label("Название профиля");
-                ui.add(TextEdit::singleline(&mut t.p.label).char_limit(36).hint_text("Например, Работа").desired_width(f32::INFINITY));
-                ui.add_space(8.);
+                ui.add_space(10.);
+                profile_name(ui, &mut t.p.label);
+                ui.add_space(12.);
                 limits(ui,t,true);
                 ui.add_space(10.);ui.separator();
                 if self.confirm{
                     ui.label("Выйти из ChatGPT и убрать профиль из списка? Локальные файлы и история останутся на компьютере.");
                     if ui.button(label("Выйти и убрать",14.,colors.warn)).clicked(){t.logout();self.manage=false;}
-                }else if ui.add_enabled(!t.busy&&matches!(t.state,State::Ready|State::Offline),Button::new(label("Отключить аккаунт",14.,colors.warn))).clicked(){self.confirm=true;}
-                if ui.button("Готово").clicked(){self.manage=false;}
+                }
+                ui.horizontal(|ui|{
+                    if !self.confirm && ui.add_enabled(!t.busy&&matches!(t.state,State::Ready|State::Offline),Button::new(label("Отключить аккаунт",14.,colors.warn))).clicked(){self.confirm=true;}
+                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                        if ui.button("Готово").clicked(){self.manage=false;}
+                    });
+                });
             });
             if modal.should_close() {
                 self.manage = false;
@@ -1394,6 +1378,26 @@ fn pick(t: &mut Session) {
         t.set_project(dir);
     }
 }
+fn profile_name(ui: &mut Ui, name: &mut String) {
+    let colors = Palette::ui(ui);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 7.;
+        let caption = ui.label(title("Название профиля", 14.));
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1_f32, colors.line);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, colors.dim);
+        visuals.selection.stroke = Stroke::new(1.5_f32, colors.accent);
+        ui.add(
+            TextEdit::singleline(name)
+                .char_limit(36)
+                .font(font(15.))
+                .hint_text(label("Например, Работа", 15., colors.dim))
+                .margin(Margin::symmetric(12, 10))
+                .desired_width(f32::INFINITY),
+        )
+        .labelled_by(caption.id);
+    });
+}
 fn level_name(level: &str) -> &str {
     match level {
         "low" => "Быстрый",
@@ -1508,6 +1512,7 @@ fn effort_menu(ui: &mut Ui, t: &mut Session) {
                     );
                 }
                 if resp
+                    .on_hover_cursor(CursorIcon::PointingHand)
                     .on_disabled_hover_text("Недоступно для выбранной модели")
                     .clicked()
                 {
@@ -1536,38 +1541,51 @@ fn model_and_send(ui: &mut Ui, t: &mut Session, submit: &mut bool) {
         Layout::right_to_left(Align::Center),
         |ui| {
             let stop = t.busy && !t.turn.is_empty();
-            if ui
+            if stop {
+                let (r, response) = ui.allocate_exact_size(Vec2::splat(34.), Sense::click());
+                response.widget_info(|| {
+                    WidgetInfo::labeled(WidgetType::Button, true, "Остановить ответ")
+                });
+                let hover = response.hovered() || response.has_focus();
+                let radius = if response.is_pointer_button_down_on() {
+                    15.
+                } else {
+                    17.
+                };
+                ui.painter().circle_filled(
+                    r.center(),
+                    radius,
+                    if hover { colors.primary } else { colors.fg },
+                );
+                ui.painter().rect_filled(
+                    Rect::from_center_size(r.center(), Vec2::splat(13.)),
+                    3,
+                    if hover { Color32::WHITE } else { colors.bg },
+                );
+                if response
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Остановить ответ")
+                    .clicked()
+                {
+                    t.interrupt();
+                }
+            } else if ui
                 .add_enabled(
-                    stop || t.can_submit(),
+                    t.can_submit(),
                     Button::new(
-                        RichText::new(if stop {
-                            icon_for("\u{e71a}", "■")
-                        } else {
-                            icon_for("\u{e74a}", "↑")
-                        })
-                        .font(symbol(16.))
-                        .color(if stop {
-                            colors.bg
-                        } else {
-                            Color32::WHITE
-                        }),
+                        RichText::new(icon_for("\u{e74a}", "↑"))
+                            .font(symbol(16.))
+                            .color(Color32::WHITE),
                     )
                     .corner_radius(18)
-                    .min_size(vec2(34., 34.))
-                    .fill(if stop { colors.warn } else { colors.primary }),
+                    .min_size(Vec2::splat(34.))
+                    .fill(colors.primary),
                 )
-                .on_hover_text(if stop {
-                    "Остановить"
-                } else {
-                    "Отправить · Enter"
-                })
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Отправить · Enter")
                 .clicked()
             {
-                if stop {
-                    t.interrupt()
-                } else {
-                    *submit = true;
-                }
+                *submit = true;
             }
             if t.busy {
                 ui.disable();
@@ -1661,58 +1679,95 @@ fn study_menu(ui: &mut Ui, t: &mut Session) {
         },
     );
 }
+fn skill_row(ui: &mut Ui, skill: &Value) -> bool {
+    let c = Palette::ui(ui);
+    let name = s(&skill["name"]);
+    let description = s(&skill["description"]);
+    let path = s(&skill["path"]);
+    let response = ui
+        .horizontal_top(|ui| {
+            let width = (ui.available_width() - 126.).max(40.);
+            ui.allocate_ui_with_layout(vec2(width, 36.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 4.;
+                ui.add(Label::new(title(&name, 15.)).truncate())
+                    .on_hover_text(format!("{name}\n{path}"));
+                if !description.is_empty() {
+                    ui.add(Label::new(label(short(&description, 135), 13., c.dim)).wrap())
+                        .on_hover_text(description);
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                ui.add_sized(
+                    [114., 32.],
+                    Button::new(label("Прикрепить", 13., c.accent))
+                        .fill(c.selected)
+                        .corner_radius(8),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+            })
+            .inner
+        })
+        .inner;
+    response.clicked()
+}
+
 fn skills_dialog(ctx: &Context, t: &mut Session) {
     let mut close = false;
-    let modal=Modal::new(Id::new(("skills",t.p.id))).show(ctx,|ui|{
-        let c=Palette::ui(ui);
-        ui.set_width(490.);
-        ui.label(title("Навыки Codex",20.));
-        ui.label(label("Установка в .agents/skills текущего проекта",13.,c.dim)).on_hover_text(t.project_path().display().to_string());
-        if let Some(path)=t.skills.offered.clone(){
-            ui.label(label("Папка для установки",13.,c.dim));
-            ui.label(path.display().to_string());
-            ui.label("Проверьте SKILL.md и скрипты. После установки Codex сможет применять навык в этом проекте. Содержимое инструкций может попасть в запрос к модели.");
-            ui.horizontal(|ui|{
-                if ui.button("Отмена").clicked(){t.skills.offered=None;}
-                if ui.button("Установить в проект").clicked(){
-                    t.skills.offered=None;
-                    match skills::install(&path,t.project_path()){
-                        Ok(_)=>{t.skills.status="Папка установлена. Проверьте список навыков.".into();t.refresh_skills();}
-                        Err(e)=>t.skills.status=e,
+    let modal = Modal::new(Id::new(("skills", t.p.id)))
+        .frame(Frame::new().fill(Palette::of(ctx.style().visuals.dark_mode).card).corner_radius(18).inner_margin(20))
+        .show(ctx, |ui| {
+            let c = Palette::ui(ui);
+            ui.set_width((ctx.screen_rect().width()-72.).clamp(280.,550.));
+            ui.spacing_mut().item_spacing.y = 9.;
+            ui.horizontal(|ui| {
+                ui.label(title("Навыки Codex",20.));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ui.button("Закрыть").on_hover_cursor(CursorIcon::PointingHand).clicked();
+                });
+            });
+            ui.add(Label::new(label("Установка в .agents/skills текущего проекта",13.,c.dim)).truncate())
+                .on_hover_text(t.project_path().display().to_string());
+            if let Some(path)=t.skills.offered.clone() {
+                ui.label(label("Папка для установки",13.,c.dim));
+                ui.add(Label::new(path.display().to_string()).truncate()).on_hover_text(path.display().to_string());
+                ui.label("Проверьте SKILL.md и скрипты. После установки Codex сможет применять навык в этом проекте. Содержимое инструкций может попасть в запрос к модели.");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Отмена").clicked() {t.skills.offered=None;}
+                    if ui.button("Установить в проект").clicked() {
+                        t.skills.offered=None;
+                        match skills::install(&path,t.project_path()){
+                            Ok(_)=>{t.skills.status="Папка установлена. Проверьте список навыков.".into();t.refresh_skills();}
+                            Err(e)=>t.skills.status=e,
+                        }
                     }
-                }
-            });
-        }else{
-            ui.horizontal(|ui|{
-                if ui.button("Установить из папки…").clicked(){
-                    t.skills.offered=rfd::FileDialog::new().set_title("Выберите папку с SKILL.md").pick_folder();
-                }
-                if ui.button("Обновить").clicked(){t.skills.status.clear();t.refresh_skills();}
-            });
-            ui.separator();
-            if t.skills.pending.is_some(){ui.spinner();}
-            else if t.skills.items.is_empty(){ui.label("Нет доступных навыков");}
-            let mut selected=None;
-            ScrollArea::vertical().max_height(240.).show(ui,|ui|{
-                for skill in &t.skills.items{
-                    let name=s(&skill["name"]);
-                    ui.horizontal(|ui|{
-                        ui.label(title(short(&name,37),14.)).on_hover_text(s(&skill["path"]));
-                        ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                            if ui.small_button("Прикрепить").clicked(){
-                                selected=Some(serde_json::json!({"type":"skill","name":name,"path":skill["path"]}));
-                            }
-                        });
-                    });
-                    ui.label(label(short(&s(&skill["description"]),135),13.,c.dim));
-                    ui.separator();
-                }
-            });
-            if selected.is_some(){t.skills.selected=selected;close=true;}
-        }
-        if !t.skills.status.is_empty(){ui.label(label(short(&t.skills.status,200),13.,c.accent));}
-        if ui.button("Закрыть").clicked(){close=true;}
-    });
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Установить из папки…").on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        t.skills.offered=rfd::FileDialog::new().set_title("Выберите папку с SKILL.md").pick_folder();
+                    }
+                    if ui.add_enabled(t.skills.pending.is_none(),Button::new("Обновить")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        t.skills.status.clear();
+                        t.refresh_skills();
+                    }
+                });
+                ui.separator();
+                if t.skills.pending.is_some() {ui.spinner();}
+                else if t.skills.items.is_empty() {ui.label("Нет доступных навыков");}
+                let mut selected=None;
+                ScrollArea::vertical().auto_shrink([false,true]).max_height((ctx.screen_rect().height()-270.).clamp(96.,420.)).show(ui,|ui|{
+                    for (i,skill) in t.skills.items.iter().enumerate() {
+                        if i>0 {ui.separator();}
+                        if ui.push_id(i,|ui| skill_row(ui,skill)).inner {
+                            selected=Some(serde_json::json!({"type":"skill","name":skill["name"],"path":skill["path"]}));
+                        }
+                    }
+                });
+                if selected.is_some(){t.skills.selected=selected;close=true;}
+            }
+            if !t.skills.status.is_empty(){ui.label(label(short(&t.skills.status,200),13.,c.accent));}
+        });
     if close || modal.should_close() {
         t.skills.open = false;
         t.skills.offered = None;
@@ -1937,9 +1992,19 @@ fn composer(ui: &mut Ui, t: &mut Session) {
                                 colors.dim,
                             )),
                     );
-                    // egui-winit consumes Ctrl+V on key-down and only emits Paste for text.
                     let pasted_image = ui.input(|input| {
-                        input.events.iter().any(|event| {
+                        input.raw.events.iter().any(|event| {
+                            #[cfg(windows)]
+                            return matches!(
+                                event,
+                                Event::Key {
+                                    key: Key::Paste,
+                                    pressed: true,
+                                    repeat: false,
+                                    ..
+                                }
+                            );
+                            #[cfg(not(windows))]
                             matches!(event,
                             Event::Key {key,physical_key,pressed:false,modifiers,..}
                             if modifiers.ctrl && (*key == Key::V || *physical_key == Some(Key::V)))
@@ -2223,7 +2288,12 @@ fn transcript(ui: &mut Ui, t: &mut Session) {
             i += size;
         } else {
             let recent = fresh.as_deref().is_some_and(|id| v["id"] == id);
-            ui.push_id(key, |ui| message(ui, v, t.p.chat, recent));
+            let images = t
+                .thumbnails
+                .get(key.1)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            ui.push_id(key, |ui| message(ui, v, t.p.chat, recent, images));
             i += 1;
         }
     }
@@ -2394,7 +2464,25 @@ fn smooth<'a>(ui: &Ui, full: &'a str, live: bool, recent: bool) -> &'a str {
     }
     &full[..end]
 }
-fn message(ui: &mut Ui, v: &Value, chat: bool, recent: bool) {
+fn message_images(ui: &mut Ui, images: &[crate::photos::Preview]) {
+    let colors = Palette::ui(ui);
+    for image in images {
+        match image.get() {
+            Some(Some(texture)) => {
+                let size = texture.size_vec2();
+                let scale = (ui.available_width() / size.x).min(1.);
+                ui.add(Image::new((texture.id(), size * scale)).corner_radius(6));
+            }
+            Some(None) => {
+                ui.label(label("Снимок недоступен в истории", 13., colors.dim));
+            }
+            None => {
+                ui.spinner();
+            }
+        }
+    }
+}
+fn message(ui: &mut Ui, v: &Value, chat: bool, recent: bool, images: &[crate::photos::Preview]) {
     let colors = Palette::ui(ui);
     match v["type"].as_str().unwrap_or_default() {
         "userMessage" => {
@@ -2403,7 +2491,7 @@ fn message(ui: &mut Ui, v: &Value, chat: bool, recent: bool) {
                 .into_iter()
                 .flatten()
                 .filter_map(|x| match x["type"].as_str() {
-                    Some("image" | "localImage") => Some("[Изображение]".to_string()),
+                    Some("image" | "localImage") => None,
                     Some("skill") => Some(format!("Навык · {}", s(&x["name"]))),
                     _ => x["text"]
                         .as_str()
@@ -2423,6 +2511,7 @@ fn message(ui: &mut Ui, v: &Value, chat: bool, recent: bool) {
                 .inner_margin(13)
                 .show(ui, |ui| {
                     markdown::plain(ui, &text);
+                    message_images(ui, images);
                     if v["unsent"] == true {
                         ui.horizontal(|ui| {
                             ui.label(label("Не отправлено", 13., colors.warn));
@@ -2453,6 +2542,9 @@ fn message(ui: &mut Ui, v: &Value, chat: bool, recent: bool) {
             let text = smooth(ui, full, v["live"] == true, recent);
             let streaming = v["live"] == true || text.len() < full.len();
             markdown::show(ui, text, streaming);
+            if !streaming {
+                message_images(ui, images);
+            }
             if !streaming
                 && ui
                     .add(Button::new(label("Копировать", 12., colors.dim)).frame(false))
@@ -2700,10 +2792,51 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(windows)]
+    fn paste_one_screenshot_and_show_in_transcript() {
+        use crate::photos::{paste_input, PASTE, TEST_CLIPBOARD};
+        let ctx = Context::default();
+        setup(&ctx, Default::default());
+        let mut t = Session::new(Profile::new());
+        t.state = State::Ready;
+        for _ in 0..3 {
+            ui_frame(&ctx, &mut t, vec![]);
+        }
+        click(&ctx, &mut t, pos2(180., 441.));
+        let mut input = RawInput::default();
+        input.events.push(Event::Paste("текст".into()));
+        PASTE.set(true);
+        paste_input(&mut input);
+        assert_eq!(input.events.len(), 1);
+        ui_frame(&ctx, &mut t, std::mem::take(&mut input.events));
+        assert_eq!(t.draft, "текст");
+        assert!(t.photos.empty());
+        TEST_CLIPBOARD.set(Some("assets/spark-128.png".into()));
+        PASTE.set(true);
+        paste_input(&mut input);
+        ui_frame(&ctx, &mut t, std::mem::take(&mut input.events));
+        paste_input(&mut input);
+        assert!(input.events.is_empty());
+        let start = std::time::Instant::now();
+        while t.photos.loading() {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            t.photos.poll(&mut t.error);
+        }
+        assert_eq!(t.photos.files.len(), 1);
+        let tex = t.photos.files[0].thumb.id();
+        t.submit();
+        let output = ui_frame(&ctx, &mut t, vec![]);
+        assert!(ctx
+            .tessellate(output.shapes, output.pixels_per_point)
+            .iter()
+            .any(|p| matches!(&p.primitive, epaint::Primitive::Mesh(m) if m.texture_id==tex)));
+    }
+    #[test]
     fn composer_enter_and_button_submit_before_server() {
         for via_enter in [true, false] {
             let ctx = Context::default();
-            setup(&ctx);
+            setup(&ctx, Default::default());
             let mut t = Session::new(Profile::new());
             t.state = State::Ready;
             for _ in 0..3 {
@@ -2737,6 +2870,7 @@ mod tests {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Footer {
+    Settings,
     About,
     Network,
 }
@@ -2822,6 +2956,25 @@ impl Desk {
             ui.set_width(390.);
             ui.spacing_mut().item_spacing.y=10.;
             match view {
+                Footer::Settings => {
+                    ui.label(title("Настройки",22.));
+                    ui.label(label("Тема",13.,colors.dim));
+                    ui.horizontal_wrapped(|ui|{
+                        for (choice, name) in [(Appearance::System,"Системная"),(Appearance::Light,"Светлая"),(Appearance::Dark,"Тёмная")] {
+                            ui.selectable_value(&mut self.appearance,choice,name).on_hover_cursor(CursorIcon::PointingHand);
+                        }
+                    });
+                    ui.separator();
+                    ui.label(label("Шрифт интерфейса и переписки",13.,colors.dim));
+                    for face in [theme::Typeface::Sans,theme::Typeface::Serif,theme::Typeface::Mono] {
+                        if menu_item(ui, self.font==face, "Aa",face.name(), &[]) { self.font=face; }
+                    }
+                    Frame::new().fill(colors.selected).corner_radius(10).inner_margin(12).show(ui,|ui|{
+                        ui.set_width(ui.available_width());
+                        ui.label(title("Nexora Assist",16.));
+                        ui.label(label("Чат и Codex · Пример текста 123",14.,colors.fg));
+                    });
+                }
                 Footer::About=>{
                     ui.horizontal(|ui|{
                         let (r,_)=ui.allocate_exact_size(Vec2::splat(52.),Sense::hover());
@@ -2834,7 +2987,7 @@ impl Desk {
                     ui.separator();
                     ui.label(label("Автор и разработчик",13.,colors.dim));
                     ui.label(title("Roman Zhurakovskiy",18.));
-                    ui.label(label("Независимый клиент для работы с Codex и несколькими профилями ChatGPT.",14.,colors.dim));
+                    ui.label(label("Nexora Assist объединяет общение с ChatGPT, работу над проектами в Codex и просмотр сайтов во встроенном браузере. Поддерживает несколько профилей ChatGPT.",14.,colors.dim));
                     ui.hyperlink_to("Репозиторий на GitHub","https://github.com/RZhurakovskiy/nexora-assist");
                     ui.label(label("Apache 2.0  ·  Графика Twemoji, CC BY 4.0",12.,colors.dim));
                 }

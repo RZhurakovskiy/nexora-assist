@@ -49,7 +49,13 @@ requires_openai_auth = false
             .unwrap();
         let mut body = vec![0; len];
         std::io::Read::read_exact(&mut reader, &mut body).unwrap();
-        assert!(String::from_utf8_lossy(&body).contains(answer));
+        let body = String::from_utf8_lossy(&body);
+        if answer == SCREEN_REPLY {
+            assert!(body.contains("Покажи скриншот проекта"));
+            assert!(body.contains("screenshots/nexora-"));
+        } else {
+            assert!(body.contains(answer));
+        }
         thread::sleep(Duration::from_millis(220));
         socket
             .write_all(
@@ -82,6 +88,7 @@ fn until(tabs: &mut [Session], ctx: &Context, predicate: impl Fn(&Session) -> bo
     loop {
         for t in tabs.iter_mut() {
             t.poll(ctx);
+            t.photos.poll(&mut t.error);
             assert!(t.error.is_empty(), "{}", t.error);
         }
         if tabs.iter().all(&predicate) {
@@ -92,6 +99,50 @@ fn until(tabs: &mut [Session], ctx: &Context, predicate: impl Fn(&Session) -> bo
     }
 }
 
+const SCREEN_REPLY: &str = "nexora_preview ![Окно](screenshots/nexora-window.png)";
+#[test]
+#[ignore = "requires bundled Codex engine"]
+fn project_screenshot_live_and_reopened() {
+    let ctx = Context::default();
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let project = root.join("sample");
+    fs::create_dir_all(project.join("screenshots")).unwrap();
+    fs::copy(
+        "assets/spark-128.png",
+        project.join("screenshots/nexora-window.png"),
+    )
+    .unwrap();
+    let mut t = fixture(&root, SCREEN_REPLY, &ctx);
+    until(std::slice::from_mut(&mut t), &ctx, |t| {
+        t.state == State::Offline
+    });
+    t.state = State::Ready;
+    t.set_project(project);
+    t.draft = "Покажи скриншот проекта".into();
+    t.submit();
+    for reopen in [false, true] {
+        if reopen {
+            let id = t.thread.clone();
+            t.choose(String::new());
+            assert!(t.thumbnails.is_empty());
+            t.choose(id);
+        }
+        until(std::slice::from_mut(&mut t), &ctx, |t| {
+            !t.busy
+                && t.thumbnails
+                    .values()
+                    .flatten()
+                    .all(|slot| slot.get().is_some())
+        });
+        let message = t
+            .messages
+            .iter()
+            .find(|m| m["type"] == "agentMessage")
+            .unwrap();
+        let image = &t.thumbnails[message["id"].as_str().unwrap()][0];
+        assert!(image.get().unwrap().is_some());
+    }
+}
 #[test]
 #[ignore = "requires bundled Codex engine"]
 fn two_parallel_turns_and_history() {
@@ -108,8 +159,14 @@ fn two_parallel_turns_and_history() {
         // The local model does not use a ChatGPT identity.
         t.state = State::Ready;
         t.switch_mode(tag == tags[1]);
+        t.photos
+            .paths(&ctx, vec!["assets/spark-128.png".into()])
+            .unwrap();
+        until(std::slice::from_mut(t), &ctx, |t| !t.photos.loading());
+        assert_eq!(t.photos.files.len(), 1);
         t.draft = tag.into();
         t.submit();
+        assert_eq!(t.thumbnails.len(), 1);
         assert_eq!(t.messages[0]["content"][0]["text"], tag);
         assert!(t.turn.is_empty());
     }
@@ -134,6 +191,15 @@ fn two_parallel_turns_and_history() {
     }
     assert_eq!(streamed, [true, true]);
     for t in &d.tabs {
+        let message = t
+            .messages
+            .iter()
+            .find(|m| m["type"] == "userMessage")
+            .unwrap();
+        assert!(t.thumbnails[message["id"].as_str().unwrap()][0]
+            .get()
+            .unwrap()
+            .is_some());
         assert_eq!(
             t.messages
                 .iter()
@@ -196,7 +262,20 @@ fn two_parallel_turns_and_history() {
         assert!(t.busy);
     }
     until(&mut sessions, &ctx, |t| !t.busy);
+    until(&mut sessions, &ctx, |t| {
+        t.thumbnails
+            .values()
+            .flatten()
+            .all(|slot| slot.get().is_some())
+    });
     for (i, t) in sessions.iter().enumerate() {
+        let message = t
+            .messages
+            .iter()
+            .find(|m| m["type"] == "userMessage")
+            .unwrap();
+        let slot = &t.thumbnails[message["id"].as_str().unwrap()][0];
+        assert!(slot.get().unwrap().is_some());
         assert_eq!(t.p.chat, i == 1);
         assert!(t
             .messages

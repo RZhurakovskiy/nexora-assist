@@ -1,6 +1,37 @@
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 
+#[derive(Serialize, Deserialize, Default, PartialEq, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Typeface {
+    #[default]
+    Sans,
+    Serif,
+    Mono,
+}
+impl Typeface {
+    pub fn files(self) -> (&'static str, &'static str) {
+        match (cfg!(windows), self) {
+            (true, Self::Sans) => ("segoeui.ttf", "seguisb.ttf"),
+            (true, Self::Serif) => ("georgia.ttf", "georgiab.ttf"),
+            (true, Self::Mono) => ("consola.ttf", "consolab.ttf"),
+            (false, Self::Sans) => ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+            (false, Self::Serif) => ("DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf"),
+            (false, Self::Mono) => ("DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf"),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match (cfg!(windows), self) {
+            (true, Self::Sans) => "Segoe UI",
+            (true, Self::Serif) => "Georgia",
+            (true, Self::Mono) => "Consolas",
+            (false, Self::Sans) => "DejaVu Sans",
+            (false, Self::Serif) => "DejaVu Serif",
+            (false, Self::Mono) => "DejaVu Sans Mono",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Default, PartialEq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
@@ -131,6 +162,31 @@ pub fn install(ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn last_settings_survive_close_while_writing() {
+        let ctx = Context::default();
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&root).unwrap();
+        let mut desk = crate::Desk::new(&ctx, root.clone(), crate::Index::default());
+        desk.font = Typeface::Serif;
+        desk.persist(Some(&ctx));
+        assert!(desk.writing.is_some());
+        desk.font = Typeface::Mono;
+        desk.appearance = Appearance::Light;
+        desk.persist(Some(&ctx));
+        desk.save();
+        drop(desk);
+        let file = root.join("profiles.json");
+        let restored = crate::Desk::new(
+            &ctx,
+            root.clone(),
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap(),
+        );
+        assert_eq!(restored.font, Typeface::Mono);
+        assert!(restored.appearance == Appearance::Light);
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
     #[test]
     fn theme_switch_system_and_persistence() {
         let ctx = Context::default();

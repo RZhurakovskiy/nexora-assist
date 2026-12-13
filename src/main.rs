@@ -21,6 +21,8 @@ use uuid::Uuid;
 #[derive(Serialize, Deserialize, Default, PartialEq)]
 struct Index {
     #[serde(default)]
+    font: theme::Typeface,
+    #[serde(default)]
     appearance: theme::Appearance,
     #[serde(default)]
     hide_emoji: bool,
@@ -31,6 +33,9 @@ struct Index {
 }
 
 struct Desk {
+    font: theme::Typeface,
+    writing: Option<std::thread::JoinHandle<(Index, std::io::Result<()>)>>,
+    failed_write: Option<Index>,
     appearance: theme::Appearance,
     root: PathBuf,
     tabs: Vec<Session>,
@@ -50,7 +55,7 @@ struct Desk {
 }
 impl Desk {
     fn new(ctx: &Context, root: PathBuf, index: Index) -> Self {
-        ui::setup(ctx);
+        ui::setup(ctx, index.font);
         index.appearance.apply(ctx);
         let active = index
             .profiles
@@ -59,6 +64,9 @@ impl Desk {
             .unwrap_or_default();
         let tabs = index.profiles.iter().cloned().map(Session::new).collect();
         let mut d = Self {
+            font: index.font,
+            writing: None,
+            failed_write: None,
             appearance: index.appearance,
             root,
             tabs,
@@ -100,21 +108,58 @@ impl Desk {
         }
     }
     fn save(&mut self) {
+        self.persist(None);
+    }
+    fn persist(&mut self, background: Option<&Context>) {
+        if let Some(task) = self.writing.take() {
+            if let Some(ctx) = background.filter(|_| !task.is_finished()) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(32));
+                self.writing = Some(task);
+                return;
+            }
+            match task.join() {
+                Ok((index, Ok(()))) => {
+                    self.failed_write = None;
+                    self.saved = index;
+                    self.warning.clear();
+                }
+                Ok((index, Err(e))) => {
+                    self.failed_write = Some(index);
+                    self.warning = format!("Не удалось сохранить настройки. {e}");
+                }
+                Err(_) => self.warning = "Ошибка фонового сохранения настроек".into(),
+            }
+        }
         let index = Index {
+            font: self.font,
             appearance: self.appearance,
             hide_emoji: self.hide_emoji,
             show_country: self.show_country,
             profiles: self.tabs.iter().map(|t| t.p.clone()).collect(),
             active: self.tabs.get(self.active).map(|t| t.p.id),
         };
-        if index == self.saved {
+        if index == self.saved
+            || (background.is_some() && self.failed_write.as_ref() == Some(&index))
+        {
             return;
         }
-        let tmp = self.root.join("profiles.new");
-        match fs::write(&tmp, serde_json::to_vec_pretty(&index).unwrap())
-            .and_then(|_| fs::rename(tmp, self.root.join("profiles.json")))
-        {
+        let root = self.root.clone();
+        let write = move |data: &Index| -> std::io::Result<()> {
+            let tmp = root.join("profiles.new");
+            fs::write(&tmp, serde_json::to_vec_pretty(data)?)?;
+            fs::rename(tmp, root.join("profiles.json"))
+        };
+        if let Some(ctx) = background {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+            self.writing = Some(std::thread::spawn(move || {
+                let result = write(&index);
+                (index, result)
+            }));
+            return;
+        }
+        match write(&index) {
             Ok(()) => {
+                self.failed_write = None;
                 self.saved = index;
                 self.warning.clear();
             }
@@ -215,6 +260,13 @@ impl Desk {
     }
 }
 impl eframe::App for Desk {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.save();
+    }
+    #[cfg(windows)]
+    fn raw_input_hook(&mut self, _: &Context, input: &mut RawInput) {
+        photos::paste_input(input);
+    }
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         #[cfg(target_os = "linux")]
         if gtk::is_initialized_main_thread() {
@@ -278,12 +330,16 @@ impl eframe::App for Desk {
             }
         }
         let before = self.appearance;
+        let font = self.font;
         self.render(ctx);
+        if self.font != font {
+            ui::setup(ctx, self.font);
+        }
         self.sync_previews(ctx, frame);
         if self.appearance != before {
             self.appearance.apply(ctx);
         }
-        self.save();
+        self.persist(Some(ctx));
     }
 }
 fn spark() -> IconData {
@@ -321,6 +377,11 @@ fn run() -> Result<(), String> {
     };
     let icon = spark();
     let native = eframe::NativeOptions {
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_msg_hook(photos::watch_paste);
+        })),
         viewport: ViewportBuilder::default()
             .with_inner_size([1110., 740.])
             .with_min_inner_size([840., 540.])
