@@ -927,7 +927,8 @@ impl Desk {
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
                     let t = &mut self.tabs[self.active];
-                    ui.add(
+                    crate::selection::edit(
+                        ui,
                         TextEdit::singleline(&mut t.search)
                             .hint_text(label("Поиск по чатам", 14., colors.dim))
                             .desired_width((ui.available_width() - 94.).max(60.))
@@ -1091,6 +1092,7 @@ impl Desk {
         }
     }
     pub fn render(&mut self, ctx: &Context) {
+        crate::selection::begin(ctx);
         let colors = Palette::of(ctx.theme() == Theme::Dark);
         self.status_bar(ctx, colors);
         if !self.warning.is_empty() {
@@ -1429,7 +1431,8 @@ fn profile_name(ui: &mut Ui, name: &mut String) {
         visuals.widgets.inactive.bg_stroke = Stroke::new(1_f32, colors.line);
         visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, colors.dim);
         visuals.selection.stroke = Stroke::new(1.5_f32, colors.accent);
-        ui.add(
+        crate::selection::edit(
+            ui,
             TextEdit::singleline(name)
                 .char_limit(36)
                 .font(font(15.))
@@ -2026,7 +2029,8 @@ fn composer(ui: &mut Ui, t: &mut Session) {
                 .max_height(105.)
                 .id_salt(("draft", t.p.chat))
                 .show(ui, |ui| {
-                    let response = ui.add(
+                    let response = crate::selection::edit(
+                        ui,
                         TextEdit::multiline(&mut t.draft)
                             .id_salt(("text", t.p.id, t.p.chat))
                             .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
@@ -2137,7 +2141,8 @@ fn browser_panel(ui: &mut Ui, t: &mut Session) {
                 b.navigate(action);
             }
         }
-        let addr = ui.add(
+        let addr = crate::selection::edit(
+            ui,
             TextEdit::singleline(&mut b.address)
                 .hint_text("example.com или localhost:5173")
                 .desired_width((ui.available_width() - 107.).max(95.))
@@ -2355,9 +2360,7 @@ fn transcript(ui: &mut Ui, t: &mut Session) {
 fn action_group(ui: &mut Ui, actions: &[Value]) {
     let colors = Palette::ui(ui);
     let running = actions.iter().any(|a| a["live"] == true);
-    let failure = actions
-        .iter()
-        .any(|a| a["status"] == "failed" || a["exitCode"].as_i64().is_some_and(|c| c != 0));
+    let failures = actions.iter().filter(|a| action_failed(a)).count();
     let mut parts = Vec::new();
     for (kind, active, done) in [
         ("fileChange", "Изменяю файлы", "Правки файлов"),
@@ -2389,9 +2392,6 @@ fn action_group(ui: &mut Ui, actions: &[Value]) {
             });
         }
     }
-    if failure {
-        parts.insert(0, "Ошибка".into());
-    }
     if actions.iter().any(|a| a["status"] == "declined") {
         parts.push("Отклонено".into());
     }
@@ -2406,9 +2406,7 @@ fn action_group(ui: &mut Ui, actions: &[Value]) {
         fold.toggle(ui);
     }
     let expanded = fold.is_open();
-    let ink = if failure {
-        colors.warn
-    } else if b.hovered() || running {
+    let ink = if b.hovered() || running {
         colors.accent
     } else {
         colors.dim
@@ -2445,11 +2443,19 @@ fn action_group(ui: &mut Ui, actions: &[Value]) {
         ink,
     );
     b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title.as_str()));
-    b.on_hover_text(if expanded {
+    let hint = if expanded {
         "Скрыть подробности"
     } else {
         "Показать команды, вывод и изменения"
-    });
+    };
+    if failures > 0 {
+        b.on_hover_text(format!(
+            "{hint}\nС ошибкой завершено {failures} из {}",
+            actions.len()
+        ));
+    } else {
+        b.on_hover_text(hint);
+    }
     fold.show_body_unindented(ui, |ui| {
         ui.indent(id.with("details"), |ui| {
             for (i, item) in actions.iter().enumerate() {
@@ -2652,6 +2658,9 @@ fn message(ui: &mut Ui, v: &Value, chat: bool, recent: bool, images: &[crate::ph
         _ => {}
     }
 }
+fn action_failed(v: &Value) -> bool {
+    v["live"] != true && v["status"] == "failed"
+}
 fn activity(ui: &mut Ui, v: &Value) {
     let colors = Palette::ui(ui);
     let kind = s(&v["type"]);
@@ -2674,7 +2683,7 @@ fn activity(ui: &mut Ui, v: &Value) {
         "webSearch" => format!("Поиск   {}", short(&s(&v["query"]), 50)),
         _ => format!("Инструмент   {}", short(&s(&v["tool"]), 42)),
     };
-    let failed = v["status"] == "failed" || v["exitCode"].as_i64().is_some_and(|c| c != 0);
+    let failed = action_failed(v);
     let mut result = if running {
         "В работе"
     } else if failed {
@@ -2683,6 +2692,7 @@ fn activity(ui: &mut Ui, v: &Value) {
         match v["status"].as_str() {
             Some("declined") => "Отклонено",
             Some("interrupted") => "Остановлено",
+            _ if v["exitCode"].as_i64().is_some_and(|c| c != 0) => "Завершено",
             Some("completed") => "Готово",
             _ => "",
         }
@@ -2722,7 +2732,7 @@ fn activity(ui: &mut Ui, v: &Value) {
         .default_open(true)
         .show(ui, |ui| {
             if !cmd.is_empty() {
-                ui.monospace(cmd);
+                crate::selection::label(ui, Label::new(RichText::new(cmd).monospace()));
             }
             if !progress.is_empty() {
                 ui.label(label(short(progress, 240), 13., colors.dim));
@@ -2739,7 +2749,8 @@ fn activity(ui: &mut Ui, v: &Value) {
                             .stick_to_bottom(true)
                             .max_height(144.)
                             .show(ui, |ui| {
-                                ui.add(
+                                crate::selection::label(
+                                    ui,
                                     Label::new(
                                         RichText::new(output.trim_end()).monospace().size(13.),
                                     )
@@ -2753,7 +2764,10 @@ fn activity(ui: &mut Ui, v: &Value) {
                     ui.label(label(s(&f["path"]), 13., colors.accent));
                     if let Some(diff) = f["diff"].as_str() {
                         ScrollArea::vertical().max_height(160.).show(ui, |ui| {
-                            ui.add(Label::new(RichText::new(diff).monospace().size(13.)).wrap());
+                            crate::selection::label(
+                                ui,
+                                Label::new(RichText::new(diff).monospace().size(13.)).wrap(),
+                            );
                         });
                     }
                 });
@@ -2764,6 +2778,24 @@ fn activity(ui: &mut Ui, v: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn failed_command_does_not_label_the_whole_group_as_failed() {
+        let actions = [
+            json!({"type":"commandExecution","status":"completed","exitCode":1}),
+            json!({"type":"commandExecution","status":"failed","exitCode":2}),
+        ];
+        assert!(!action_failed(&actions[0]));
+        assert!(action_failed(&actions[1]));
+        let ctx = Context::default();
+        setup(&ctx, Default::default());
+        let out = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| action_group(ui, &actions));
+        });
+        assert!(out
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,Shape::Text(txt) if txt.galley.text()=="Команды (2)")));
+    }
     #[test]
     fn reveal_keeps_unicode_and_finishes() {
         let mut r = Reveal::default();
@@ -3189,7 +3221,8 @@ impl Desk {
             .id_salt("note-editor")
             .max_height(68.)
             .show(ui, |ui| {
-                ui.add(
+                crate::selection::edit(
+                    ui,
                     TextEdit::multiline(&mut self.note_draft)
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)

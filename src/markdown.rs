@@ -394,7 +394,7 @@ impl Inline {
         }
         self.job.wrap.max_width = ui.available_width().max(26.);
         let galley = ui.fonts(|f| f.layout_job(self.job));
-        let response = ui.add(Label::new(galley.clone()).selectable(true));
+        let response = crate::selection::label(ui, Label::new(galley.clone()));
         if !ui.is_rect_visible(response.rect) || (self.links.is_empty() && self.icons.is_empty()) {
             return;
         }
@@ -586,14 +586,14 @@ fn code_block(ui: &mut Ui, kind: &CodeBlockKind<'_>, children: &[Node], streamin
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         if lang.is_empty() || streaming {
-                            ui.add(
+                            crate::selection::label(
+                                ui,
                                 Label::new(
                                     RichText::new(shown)
                                         .font(FontId::monospace(14.))
                                         .color(p.fg),
                                 )
-                                .extend()
-                                .selectable(true),
+                                .extend(),
                             );
                         } else {
                             let job = ui.ctx().memory_mut(|mem| {
@@ -601,7 +601,7 @@ fn code_block(ui: &mut Ui, kind: &CodeBlockKind<'_>, children: &[Node], streamin
                                     .cache::<FrameCache<Arc<LayoutJob>, Highlighter>>()
                                     .get((lang, shown, dark))
                             });
-                            ui.add(Label::new((*job).clone()).extend().selectable(true));
+                            crate::selection::label(ui, Label::new((*job).clone()).extend());
                         }
                     });
             });

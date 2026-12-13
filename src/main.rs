@@ -8,6 +8,7 @@ mod notify;
 #[cfg(test)]
 mod offline_test;
 mod photos;
+mod selection;
 mod session;
 mod skills;
 mod study;
