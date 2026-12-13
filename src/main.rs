@@ -1,8 +1,9 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod browser;
 mod engine;
 mod live;
 mod markdown;
+mod network;
 #[cfg(test)]
 mod offline_test;
 mod photos;
@@ -21,6 +22,10 @@ use uuid::Uuid;
 struct Index {
     #[serde(default)]
     appearance: theme::Appearance,
+    #[serde(default)]
+    hide_emoji: bool,
+    #[serde(default)]
+    show_country: bool,
     profiles: Vec<Profile>,
     active: Option<Uuid>,
 }
@@ -29,6 +34,10 @@ struct Desk {
     appearance: theme::Appearance,
     root: PathBuf,
     tabs: Vec<Session>,
+    network: network::Network,
+    hide_emoji: bool,
+    show_country: bool,
+    footer: Option<ui::Footer>,
     active: usize,
     saved: Index,
     all_history: bool,
@@ -54,6 +63,10 @@ impl Desk {
             root,
             tabs,
             active,
+            network: Default::default(),
+            hide_emoji: index.hide_emoji,
+            show_country: index.show_country,
+            footer: None,
             saved: index,
             all_history: false,
             reading: None,
@@ -70,6 +83,7 @@ impl Desk {
     }
     fn sync_previews(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let visible = self.reading.is_none()
+            && self.footer.is_none()
             && !self.manage
             && !self.close
             && !ctx.memory(|m| m.any_popup_open());
@@ -88,6 +102,8 @@ impl Desk {
     fn save(&mut self) {
         let index = Index {
             appearance: self.appearance,
+            hide_emoji: self.hide_emoji,
+            show_country: self.show_country,
             profiles: self.tabs.iter().map(|t| t.p.clone()).collect(),
             active: self.tabs.get(self.active).map(|t| t.p.id),
         };
@@ -200,6 +216,22 @@ impl Desk {
 }
 impl eframe::App for Desk {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        if gtk::is_initialized_main_thread() {
+            for _ in 0..32 {
+                if !gtk::events_pending() {
+                    break;
+                }
+                gtk::main_iteration_do(false);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(
+                if self.tabs.iter().any(|t| t.preview.open) {
+                    16
+                } else {
+                    250
+                },
+            ));
+        }
         for t in &mut self.tabs {
             t.poll(ctx);
         }
@@ -215,6 +247,7 @@ impl eframe::App for Desk {
             self.close = true;
         }
         if !self.manage
+            && self.footer.is_none()
             && !self.close
             && self.reading.is_none()
             && !self.tabs.is_empty()
@@ -259,8 +292,16 @@ fn spark() -> IconData {
 }
 fn run() -> Result<(), String> {
     browser::configure();
+    #[cfg(windows)]
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Недоступен LOCALAPPDATA")?)
         .join("nexora-code");
+    #[cfg(target_os = "linux")]
+    let root = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .ok_or("Недоступен каталог пользователя")?
+        .join("nexora-assist");
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let _lock = match fs::OpenOptions::new()
         .create(true)
@@ -295,15 +336,20 @@ fn run() -> Result<(), String> {
 }
 fn main() {
     if let Err(e) = run() {
-        let text: Vec<u16> = e.encode_utf16().chain([0]).collect();
-        let title: Vec<u16> = "Nexora Assist".encode_utf16().chain([0]).collect();
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                std::ptr::null_mut(),
-                text.as_ptr(),
-                title.as_ptr(),
-                0x10,
-            );
+        #[cfg(not(windows))]
+        eprintln!("Nexora Assist: {e}");
+        #[cfg(windows)]
+        {
+            let text: Vec<u16> = e.encode_utf16().chain([0]).collect();
+            let title: Vec<u16> = "Nexora Assist".encode_utf16().chain([0]).collect();
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    title.as_ptr(),
+                    0x10,
+                );
+            }
         }
     }
 }

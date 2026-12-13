@@ -1,9 +1,10 @@
 use eframe::egui;
 use serde_json::{json, Value};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     env, fs,
     io::{BufRead, BufReader, Write},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{channel, Receiver, Sender},
@@ -34,7 +35,12 @@ impl Engine {
         fs::create_dir_all(home)
             .and_then(|_| fs::create_dir_all(cwd))
             .map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(dir.join("bin/codex.exe"));
+        let executable = if cfg!(windows) {
+            "bin/codex.exe"
+        } else {
+            "bin/codex"
+        };
+        let mut cmd = Command::new(dir.join(executable));
         for (k, _) in env::vars_os() {
             let key = k.to_string_lossy().to_ascii_uppercase();
             if key.starts_with("CODEX_")
@@ -46,25 +52,27 @@ impl Engine {
         }
         let mut paths = vec![dir.join("codex-path"), dir.join("bin")];
         paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-        let mut child = cmd
-            .env("CODEX_HOME", home)
+        cmd.env("CODEX_HOME", home)
             .env("PATH", env::join_paths(paths).map_err(|e| e.to_string())?)
             .current_dir(cwd)
-            .creation_flags(0x08000000)
             .args([
                 "app-server",
                 "--stdio",
                 "-c",
                 "cli_auth_credentials_store=\"keyring\"",
-                "-c",
-                "windows.sandbox=\"unelevated\"",
-            ])
+            ]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000)
+            .args(["-c", "windows.sandbox=\"unelevated\""]);
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| {
-                format!("Не удалось запустить engine/bin/codex.exe. Распакуйте весь архив. {e}")
+                format!(
+                    "Не удалось запустить engine/{executable}. Проверьте установку приложения. {e}"
+                )
             })?;
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -145,21 +153,37 @@ pub fn browser(s: &str) -> Result<(), String> {
     if !auth_allowed(s) {
         return Err("Codex вернул неожиданный адрес входа.".into());
     }
-    let wide: Vec<_> = s.encode_utf16().chain([0]).collect();
-    let result = unsafe {
-        windows_sys::Win32::UI::Shell::ShellExecuteW(
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            wide.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-        )
-    };
-    if result as isize <= 32 {
-        Err("Не удалось открыть браузер.".into())
-    } else {
+    #[cfg(target_os = "linux")]
+    {
+        thread::spawn({
+            let mut child = Command::new("xdg-open")
+                .arg(s)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            move || {
+                let _ = child.wait();
+            }
+        });
         Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let wide: Vec<_> = s.encode_utf16().chain([0]).collect();
+        let result = unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result as isize <= 32 {
+            Err("Не удалось открыть браузер.".into())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -179,7 +203,7 @@ mod tests {
         }
     }
     #[test]
-    #[ignore = "requires bundled Windows engine"]
+    #[ignore = "requires bundled Codex engine"]
     fn real_engine() {
         let dir = PathBuf::from(env::var_os("NEXORA_ENGINE").unwrap());
         let base = env::temp_dir().join(uuid::Uuid::new_v4().to_string());

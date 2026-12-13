@@ -5,9 +5,14 @@ use std::{
     path::Path,
     sync::mpsc::{self, Receiver},
 };
-use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
+use wry::{WebContext, WebView, WebViewBuilder};
 
 pub fn configure() {
+    #[cfg(target_os = "linux")]
+    std::env::set_var("GDK_BACKEND", "x11");
+    #[cfg(windows)]
     if let Ok(exe) = std::env::current_exe() {
         let folder = exe.with_file_name("browser");
         if folder.join("msedgewebview2.exe").is_file() {
@@ -148,20 +153,28 @@ impl Preview {
                 }
             } else {
                 let (tx, events) = mpsc::channel();
-                let mut context = WebContext::new(Some(dir.to_owned()));
                 let loc = tx.clone();
                 let title = tx.clone();
                 let repaint = ctx.clone();
                 let paint = ctx.clone();
                 let wake = ctx.clone();
-                let view = WebViewBuilder::new_with_web_context(&mut context)
+                #[cfg(target_os = "linux")]
+                if let Err(e) = gtk::init() {
+                    self.error = format!("Для встроенного браузера нужен X11 или XWayland. {e}");
+                    return;
+                }
+                let mut context = WebContext::new(Some(dir.to_owned()));
+                let builder = WebViewBuilder::new_with_web_context(&mut context);
+                #[cfg(windows)]
+                let builder = builder
+                    .with_default_context_menus(false)
+                    .with_browser_accelerator_keys(false);
+                let view = builder
                     .with_bounds(bounds)
                     .with_url(&url)
                     .with_focused(false)
                     .with_incognito(true)
                     .with_general_autofill_enabled(false)
-                    .with_default_context_menus(false)
-                    .with_browser_accelerator_keys(false)
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                     .with_permission_handler(|_| wry::PermissionResponse::Deny)
                     .with_download_started_handler(|_, _| false)
@@ -194,9 +207,7 @@ impl Preview {
                             visible: true,
                         })
                     }
-                    Err(e) => {
-                        self.error = format!("Браузер не запустился. Проверьте папку browser. {e}")
-                    }
+                    Err(e) => self.error = format!("Не удалось открыть встроенный браузер. {e}"),
                 }
             }
             ctx.request_repaint();

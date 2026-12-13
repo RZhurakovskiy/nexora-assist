@@ -3,9 +3,11 @@ name = "nexora-assist"
 version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Independent native Windows desktop client for Codex with multiple ChatGPT profiles"
+description = "Independent native desktop client for Codex with multiple ChatGPT profiles"
 
 [dependencies]
+sysinfo = { version = "0.37", default-features = false, features = ["network"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 twemoji-assets = { version = "1.5.1", default-features = false, features = ["png"] }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
@@ -20,6 +22,12 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = {version = "1", features = ["v4", "serde"]}
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["x11"] }
+wry = { version = "0.58.2", features = ["os-webview", "x11"] }
+gtk = "0.19"
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"] }
 url = "2"
 

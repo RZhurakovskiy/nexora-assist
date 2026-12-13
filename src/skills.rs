@@ -1,7 +1,8 @@
 use serde_json::Value;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 use std::{
     fs,
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -45,7 +46,11 @@ impl Skills {
 }
 fn checked(path: &Path) -> Result<fs::Metadata, String> {
     let info = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if info.file_attributes() & 0x400 != 0 {
+    #[cfg(windows)]
+    let link = info.file_attributes() & 0x400 != 0;
+    #[cfg(not(windows))]
+    let link = info.file_type().is_symlink();
+    if link {
         return Err("Ссылки и точки повторной обработки не поддерживаются".into());
     }
     Ok(info)

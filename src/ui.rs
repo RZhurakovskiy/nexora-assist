@@ -10,6 +10,13 @@ fn font(size: f32) -> FontId {
 fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
+fn icon_for(windows: &'static str, other: &'static str) -> &'static str {
+    if cfg!(windows) {
+        windows
+    } else {
+        other
+    }
+}
 fn symbol(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
 }
@@ -29,14 +36,26 @@ fn short(st: &str, max: usize) -> String {
 }
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
+    #[cfg(windows)]
     let dir =
         PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into())).join("Fonts");
+    #[cfg(not(windows))]
+    let dir = PathBuf::from("/usr/share/fonts/truetype/dejavu");
     for (name, file, family) in [
         ("body", "segoeui.ttf", FontFamily::Proportional),
         ("bold", "seguisb.ttf", FontFamily::Name("bold".into())),
         ("icons", "segmdl2.ttf", FontFamily::Name("icons".into())),
         ("code", "consola.ttf", FontFamily::Monospace),
     ] {
+        let file = if cfg!(windows) {
+            file
+        } else {
+            match name {
+                "code" => "DejaVuSansMono.ttf",
+                "bold" => "DejaVuSans-Bold.ttf",
+                _ => "DejaVuSans.ttf",
+            }
+        };
         let keys = fonts.families.entry(family).or_default();
         if let Ok(b) = fs::read(dir.join(file)) {
             fonts
@@ -159,7 +178,7 @@ fn limits(ui: &mut Ui, t: &mut Session, details: bool) {
             } else if ui
                 .add(
                     Button::new(
-                        RichText::new("\u{e72c}")
+                        RichText::new(icon_for("\u{e72c}", "↻"))
                             .font(symbol(14.))
                             .color(colors.dim),
                     )
@@ -473,7 +492,7 @@ fn tab(ui: &mut Ui, t: &Session, selected: bool, i: usize) -> bool {
         p.text(
             r.right_center() - vec2(16., 0.),
             Align2::CENTER_CENTER,
-            "\u{e73e}",
+            icon_for("\u{e73e}", "✓"),
             symbol(14.),
             colors.accent,
         );
@@ -553,7 +572,7 @@ fn header(ui: &mut Ui, current: &mut Appearance, t: Option<&mut Session>) -> Opt
         p.text(
             rect.right_center() - vec2(12., 0.),
             Align2::CENTER_CENTER,
-            "\u{e70d}",
+            icon_for("\u{e70d}", "⌄"),
             symbol(11.),
             colors.dim,
         );
@@ -580,9 +599,9 @@ fn header(ui: &mut Ui, current: &mut Appearance, t: Option<&mut Session>) -> Opt
         colors.dim
     };
     let icon = match current {
-        Appearance::Dark => "\u{e708}",
-        Appearance::Light => "\u{e706}",
-        Appearance::System => "\u{e7f4}",
+        Appearance::Dark => icon_for("\u{e708}", "☾"),
+        Appearance::Light => icon_for("\u{e706}", "☀"),
+        Appearance::System => icon_for("\u{e7f4}", "▣"),
     };
     ui.painter()
         .text(area.center(), Align2::CENTER_CENTER, icon, symbol(17.), ink);
@@ -597,9 +616,9 @@ fn header(ui: &mut Ui, current: &mut Appearance, t: Option<&mut Session>) -> Opt
             ui.set_width(196.);
             ui.spacing_mut().item_spacing.y = 2.;
             for (choice, caption, glyph) in [
-                (Appearance::Dark, "Тёмная", "\u{e708}"),
-                (Appearance::Light, "Светлая", "\u{e706}"),
-                (Appearance::System, "Системная", "\u{e7f4}"),
+                (Appearance::Dark, "Тёмная", icon_for("\u{e708}", "☾")),
+                (Appearance::Light, "Светлая", icon_for("\u{e706}", "☀")),
+                (Appearance::System, "Системная", icon_for("\u{e7f4}", "▣")),
             ] {
                 if menu_item(ui, choice == *current, glyph, caption, &[]) {
                     *current = choice;
@@ -646,7 +665,7 @@ fn menu_item(ui: &mut Ui, selected: bool, glyph: &str, name: &str, lines: &[&str
         p.text(
             rect.right_top() + vec2(-18., 18.),
             Align2::CENTER_CENTER,
-            "\u{e73e}",
+            icon_for("\u{e73e}", "✓"),
             symbol(14.),
             colors.accent,
         );
@@ -706,9 +725,9 @@ fn access_menu(ui: &mut Ui, t: &mut Session) {
         rect.left_center() + vec2(15., 0.),
         Align2::CENTER_CENTER,
         if t.full_access {
-            "\u{e785}"
+            icon_for("\u{e785}", "!")
         } else {
-            "\u{ea18}"
+            icon_for("\u{ea18}", "◇")
         },
         symbol(15.),
         ink,
@@ -727,7 +746,11 @@ fn access_menu(ui: &mut Ui, t: &mut Session) {
     p.text(
         rect.right_center() - vec2(13., 0.),
         Align2::CENTER_CENTER,
-        if open { "\u{e70e}" } else { "\u{e70d}" },
+        if open {
+            icon_for("\u{e70e}", "⌃")
+        } else {
+            icon_for("\u{e70d}", "⌄")
+        },
         symbol(11.),
         colors.dim,
     );
@@ -752,7 +775,7 @@ fn access_menu(ui: &mut Ui, t: &mut Session) {
             for (access, icon, name, explanation) in [
                 (
                     false,
-                    "\u{ea18}",
+                    icon_for("\u{ea18}", "◇"),
                     "В папке проекта",
                     [
                         "Правки в выбранной папке. Для действий",
@@ -761,7 +784,7 @@ fn access_menu(ui: &mut Ui, t: &mut Session) {
                 ),
                 (
                     true,
-                    "\u{e785}",
+                    icon_for("\u{e785}", "!"),
                     "Полный доступ",
                     [
                         "Файлы и сеть без подтверждений Codex.",
@@ -1001,9 +1024,14 @@ impl Desk {
                             found = true;
                             let opened = thread["id"] == t.thread && mode == t.p.chat;
                             ui.add_enabled_ui(index != self.active || !t.busy || opened, |ui| {
-                                if row(ui, "\u{e8bd}", name, opened && index == self.active)
-                                    .on_hover_text(short(name, 150))
-                                    .clicked()
+                                if row(
+                                    ui,
+                                    icon_for("\u{e8bd}", "□"),
+                                    name,
+                                    opened && index == self.active,
+                                )
+                                .on_hover_text(short(name, 150))
+                                .clicked()
                                 {
                                     pick = Some((index, s(&thread["id"])));
                                 }
@@ -1042,6 +1070,7 @@ impl Desk {
     }
     pub fn render(&mut self, ctx: &Context) {
         let colors = Palette::of(ctx.theme() == Theme::Dark);
+        self.status_bar(ctx, colors);
         if !self.warning.is_empty() {
             TopBottomPanel::top("error").show(ctx, |ui| {
                 ui.colored_label(colors.warn, &self.warning);
@@ -1075,12 +1104,14 @@ impl Desk {
                                 self.select(i, ctx);
                                 ui.memory_mut(|m| m.close_popup());
                             }
-                            if row(ui, "\u{e713}", "Управление профилем", false).clicked()
+                            if row(ui, icon_for("\u{e713}", "⚙"), "Управление профилем", false)
+                                .clicked()
                             {
                                 self.manage = true;
                                 ui.memory_mut(|m| m.close_popup());
                             }
-                            if row(ui, "\u{e710}", "Добавить аккаунт", false).clicked()
+                            if row(ui, icon_for("\u{e710}", "+"), "Добавить аккаунт", false)
+                                .clicked()
                             {
                                 self.add(ctx);
                                 ui.memory_mut(|m| m.close_popup());
@@ -1152,7 +1183,8 @@ impl Desk {
                                     }
                                 }
                             });
-                        if row(ui, "\u{e710}", "Добавить аккаунт", false).clicked() {
+                        if row(ui, icon_for("\u{e710}", "+"), "Добавить аккаунт", false).clicked()
+                        {
                             self.add(ctx);
                         }
                     });
@@ -1163,7 +1195,7 @@ impl Desk {
                 ui.push_id(t.p.id, |ui| {
                     let enabled = t.state == State::Ready && !t.busy;
                     ui.add_enabled_ui(enabled, |ui| {
-                        if row(ui, "\u{e70f}", "Новый чат", false).clicked()
+                        if row(ui, icon_for("\u{e70f}", "✎"), "Новый чат", false).clicked()
                             || (enabled
                                 && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::N)))
                         {
@@ -1337,7 +1369,7 @@ fn folder_button(ui: &mut Ui, t: &mut Session, sidebar: bool) {
         p.text(
             r.right_center() - vec2(15., 0.),
             Align2::CENTER_CENTER,
-            "\u{e70d}",
+            icon_for("\u{e70d}", "⌄"),
             symbol(11.),
             ink,
         );
@@ -1405,7 +1437,7 @@ fn picker(ui: &mut Ui, name: &str, width: f32, fill: Color32, ink: Color32) -> R
     p.text(
         r.right_center() - vec2(14., 0.),
         Align2::CENTER_CENTER,
-        "\u{e70d}",
+        icon_for("\u{e70d}", "⌄"),
         symbol(11.),
         ink,
     );
@@ -1470,7 +1502,7 @@ fn effort_menu(ui: &mut Ui, t: &mut Session) {
                     ui.painter().text(
                         resp.rect.right_center() - vec2(16., 0.),
                         Align2::CENTER_CENTER,
-                        "\u{e73e}",
+                        icon_for("\u{e73e}", "✓"),
                         symbol(14.),
                         colors.accent,
                     );
@@ -1508,9 +1540,17 @@ fn model_and_send(ui: &mut Ui, t: &mut Session, submit: &mut bool) {
                 .add_enabled(
                     stop || t.can_submit(),
                     Button::new(
-                        RichText::new(if stop { "\u{e71a}" } else { "\u{e74a}" })
-                            .font(symbol(16.))
-                            .color(if stop { colors.bg } else { Color32::WHITE }),
+                        RichText::new(if stop {
+                            icon_for("\u{e71a}", "■")
+                        } else {
+                            icon_for("\u{e74a}", "↑")
+                        })
+                        .font(symbol(16.))
+                        .color(if stop {
+                            colors.bg
+                        } else {
+                            Color32::WHITE
+                        }),
                     )
                     .corner_radius(18)
                     .min_size(vec2(34., 34.))
@@ -1610,7 +1650,7 @@ fn study_menu(ui: &mut Ui, t: &mut Session) {
                 if menu_item(
                     ui,
                     mode == t.p.study,
-                    "\u{e82d}",
+                    icon_for("\u{e82d}", "✎"),
                     mode.name(),
                     &[mode.hint()],
                 ) {
@@ -1682,7 +1722,7 @@ fn skills_dialog(ctx: &Context, t: &mut Session) {
 fn attach_menu(ui: &mut Ui, t: &mut Session) {
     let b = ui
         .add(
-            Button::new(RichText::new("\u{e723}").font(symbol(16.)))
+            Button::new(RichText::new(icon_for("\u{e723}", "+")).font(symbol(16.)))
                 .min_size(Vec2::splat(34.))
                 .corner_radius(9),
         )
@@ -1702,9 +1742,16 @@ fn attach_menu(ui: &mut Ui, t: &mut Session) {
         popup::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             ui.set_width(237.);
-            let result = if menu_item(ui, false, "\u{eb9f}", "Выбрать фото…", &[]) {
+            let result = if menu_item(ui, false, icon_for("\u{eb9f}", "▧"), "Выбрать фото…", &[])
+            {
                 Some(t.photos.choose(ui.ctx()))
-            } else if menu_item(ui, false, "\u{e77f}", "Вставить скриншот", &[]) {
+            } else if menu_item(
+                ui,
+                false,
+                icon_for("\u{e77f}", "▧"),
+                "Вставить скриншот",
+                &[],
+            ) {
                 Some(t.photos.paste(ui.ctx(), false))
             } else {
                 None
@@ -1951,9 +1998,9 @@ fn browser_panel(ui: &mut Ui, t: &mut Session) {
             b.open = false;
         }
         for (action, icon, desc) in [
-            (-1, "\u{e72b}", "Назад"),
-            (1, "\u{e72a}", "Вперёд"),
-            (0, "\u{e72c}", "Обновить"),
+            (-1, icon_for("\u{e72b}", "←"), "Назад"),
+            (1, icon_for("\u{e72a}", "→"), "Вперёд"),
+            (0, icon_for("\u{e72c}", "↻"), "Обновить"),
         ] {
             if ui
                 .add_enabled(
@@ -2241,9 +2288,9 @@ fn action_group(ui: &mut Ui, actions: &[Value]) {
         rect.left_center() + vec2(9., 0.),
         Align2::CENTER_CENTER,
         if actions.iter().any(|v| v["type"] == "fileChange") {
-            "\u{e70f}"
+            icon_for("\u{e70f}", "✎")
         } else {
-            "\u{e756}"
+            icon_for("\u{e756}", ">_")
         },
         symbol(13.),
         ink,
@@ -2259,7 +2306,11 @@ fn action_group(ui: &mut Ui, actions: &[Value]) {
     p.text(
         rect.right_center() - vec2(12., 0.),
         Align2::CENTER_CENTER,
-        if expanded { "\u{e70e}" } else { "\u{e70d}" },
+        if expanded {
+            icon_for("\u{e70e}", "⌃")
+        } else {
+            icon_for("\u{e70d}", "⌄")
+        },
         symbol(11.),
         ink,
     );
@@ -2409,9 +2460,9 @@ fn message(ui: &mut Ui, v: &Value, chat: bool, recent: bool) {
             ui.label(title("План", 14.));
             for step in v["steps"].as_array().into_iter().flatten() {
                 let (glyph, ink) = match step["status"].as_str() {
-                    Some("completed") => ("\u{e73e}", colors.accent),
-                    Some("inProgress") => ("\u{e768}", colors.accent),
-                    _ => ("\u{ea3a}", colors.dim),
+                    Some("completed") => (icon_for("\u{e73e}", "✓"), colors.accent),
+                    Some("inProgress") => (icon_for("\u{e768}", "▶"), colors.accent),
+                    _ => (icon_for("\u{ea3a}", "○"), colors.dim),
                 };
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(glyph).font(symbol(12.)).color(ink));
@@ -2674,6 +2725,141 @@ mod tests {
             assert_eq!(t.messages.len(), 1);
             assert!(t.draft.is_empty());
             assert_eq!(t.messages[0]["content"][0]["text"], "тест ввода");
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Footer {
+    About,
+    Network,
+}
+
+impl Desk {
+    fn status_bar(&mut self, ctx: &Context, colors: Palette) {
+        self.network.tick(ctx, self.show_country);
+        TopBottomPanel::bottom("connection-status")
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(colors.side)
+                    .inner_margin(Margin::symmetric(14, 3)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(21.);
+                    ui.spacing_mut().button_padding = vec2(4., 2.);
+                    let value = self.network.rates.map_or_else(
+                        || "Сеть".to_owned(),
+                        |(rx, tx)| {
+                            format!("↓ {}   ↑ {}  Мбит/с", network::rate(rx), network::rate(tx))
+                        },
+                    );
+                    let country = if self.show_country {
+                        self.network.country_label()
+                    } else {
+                        "Страна по IP"
+                    };
+                    let status = format!("{value}     ·     {country}");
+                    if ui
+                        .add(Button::new(label(status, 12., colors.dim)).frame(false))
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(
+                            "Текущий приём и отдача на компьютере. Открыть параметры сети",
+                        )
+                        .clicked()
+                    {
+                        self.footer = Some(Footer::Network);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(Button::new(label("О приложении", 12., colors.dim)).frame(false))
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.footer = Some(Footer::About);
+                        }
+                        ui.separator();
+                        let ink = if self.hide_emoji {
+                            colors.accent
+                        } else {
+                            colors.dim
+                        };
+                        if ui
+                            .add(
+                                Button::new(label(
+                                    if self.hide_emoji {
+                                        "Без эмодзи  ✓"
+                                    } else {
+                                        "Без эмодзи"
+                                    },
+                                    12.,
+                                    ink,
+                                ))
+                                .frame(false),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(
+                                "Скрыть эмодзи в ответах. Исходный текст и код сохранятся.",
+                            )
+                            .clicked()
+                        {
+                            self.hide_emoji = !self.hide_emoji;
+                        }
+                    });
+                });
+            });
+        ctx.data_mut(|d| d.insert_temp(Id::new("no-emoji"), self.hide_emoji));
+        let Some(view) = self.footer else { return };
+        let mut close = false;
+        let modal=Modal::new(Id::new("footer-dialog")).frame(Frame::new().fill(colors.card).corner_radius(18).inner_margin(24)).show(ctx,|ui|{
+            ui.set_width(390.);
+            ui.spacing_mut().item_spacing.y=10.;
+            match view {
+                Footer::About=>{
+                    ui.horizontal(|ui|{
+                        let (r,_)=ui.allocate_exact_size(Vec2::splat(52.),Sense::hover());
+                        mark(ui.painter(),r.center(),23.);
+                        ui.vertical(|ui|{
+                            ui.label(title("Nexora Assist",22.));
+                            ui.label(label(format!("Версия {}  ·  {}",env!("CARGO_PKG_VERSION"),if cfg!(windows){"Windows x64"}else{"Linux x64"}),13.,colors.dim));
+                        });
+                    });
+                    ui.separator();
+                    ui.label(label("Автор и разработчик",13.,colors.dim));
+                    ui.label(title("Roman Zhurakovskiy",18.));
+                    ui.label(label("Независимый клиент для работы с Codex и несколькими профилями ChatGPT.",14.,colors.dim));
+                    ui.hyperlink_to("Репозиторий на GitHub","https://github.com/RZhurakovskiy/nexora-assist");
+                    ui.label(label("Apache 2.0  ·  Графика Twemoji, CC BY 4.0",12.,colors.dim));
+                }
+                Footer::Network=>{
+                    ui.label(title("Сеть",20.));
+                    ui.label(label("Внизу показана текущая скорость приёма и отдачи всех приложений. При использовании VPN трафик может учитываться дважды.",14.,colors.dim));
+                    ui.separator();
+                    ui.checkbox(&mut self.show_country,"Показывать страну по внешнему IP");
+                    ui.label(label("Cloudflare увидит ваш IP при включении и затем каждые 15 минут. Хранится только код страны в памяти. При VPN видна страна выхода.",13.,colors.dim));
+                    if self.show_country {
+                        ui.horizontal(|ui|{
+                            ui.label(format!("Страна  ·  {}",self.network.country_label()));
+                            if ui.small_button("Обновить").clicked(){self.network.refresh(ctx);}
+                        });
+                    }
+                    ui.separator();
+                    ui.label(label("Разовый замер загрузит 4 МиБ с Cloudflare. Результат зависит от маршрута и нагрузки.",13.,colors.dim));
+                    if ui.add_enabled(!self.network.testing(),Button::new("Измерить скорость загрузки")).clicked(){self.network.measure(ctx);}
+                    if self.network.testing(){ui.spinner();}
+                    else if let Some(result)=self.network.measured{
+                        match result {
+                            Ok(speed)=>{ui.label(title(format!("{} Мбит/с",network::rate(speed)),17.));}
+                            Err(())=>{ui.colored_label(colors.warn,"Замер недоступен. Повторите позже.");}
+                        }
+                    }
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{close=ui.button("Закрыть").clicked();});
+        });
+        if close || modal.should_close() {
+            self.footer = None
         }
     }
 }

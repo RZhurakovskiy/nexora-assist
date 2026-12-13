@@ -93,7 +93,7 @@ fn until(tabs: &mut [Session], ctx: &Context, predicate: impl Fn(&Session) -> bo
 }
 
 #[test]
-#[ignore = "requires bundled Windows engine"]
+#[ignore = "requires bundled Codex engine"]
 fn two_parallel_turns_and_history() {
     let ctx = Context::default();
     let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
@@ -206,7 +206,7 @@ fn two_parallel_turns_and_history() {
     }
 }
 #[test]
-#[ignore = "requires bundled Windows engine"]
+#[ignore = "requires bundled Codex engine"]
 fn ten_profiles_read_and_continue() {
     let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
     let ctx = Context::default();

@@ -210,6 +210,7 @@ struct Style<'a> {
     italic: bool,
     strike: bool,
     code: bool,
+    hide_emoji: bool,
     link: Option<&'a str>,
     ink: Color32,
 }
@@ -221,8 +222,17 @@ impl Style<'_> {
             italic: false,
             strike: false,
             code: false,
+            hide_emoji: false,
             link: None,
             ink: p.fg,
+        }
+    }
+    fn response(ui: &Ui, p: Palette) -> Self {
+        Self {
+            hide_emoji: ui
+                .data(|d| d.get_temp::<bool>(Id::new("no-emoji")))
+                .unwrap_or_default(),
+            ..Self::body(p)
         }
     }
     fn format(self, p: Palette) -> TextFormat {
@@ -283,6 +293,29 @@ impl Inline {
                     if i > last {
                         self.job.append(&text[last..i], 0., format.clone());
                     }
+                    if style.hide_emoji {
+                        let alternative = match g.trim_end_matches('\u{fe0f}') {
+                            "✅" | "☑" | "✔" => "[x]",
+                            "❌" | "✖" => "[нет]",
+                            "⚠" => "[!]",
+                            "❓" => "?",
+                            "❗" => "!",
+                            _ => "",
+                        };
+                        if !alternative.is_empty() {
+                            self.job.append(alternative, 0., format.clone());
+                        } else if !self.job.text.is_empty()
+                            && !self.job.text.ends_with(char::is_whitespace)
+                            && text[i + g.len()..].starts_with(char::is_alphanumeric)
+                        {
+                            self.job.append(" ", 0., format.clone());
+                        }
+                        last = i + g.len();
+                        if self.job.text.is_empty() || self.job.text.ends_with(' ') {
+                            last += text[last..].chars().take_while(|c| *c == ' ').count();
+                        }
+                        continue;
+                    }
                     let side = style.size * 1.13;
                     self.icons.push((self.job.sections.len(), asset, side));
                     // One em space reserves a single unbreakable cell, even for a ZWJ family.
@@ -337,9 +370,16 @@ impl Inline {
                 }
                 Event::InlineHtml(s) | Event::Html(s) => self.append(s, style, p),
                 Event::HardBreak | Event::SoftBreak => self.append("\n", style, p),
-                Event::TaskListMarker(ok) => {
-                    self.append(if *ok { "✅  " } else { "⚪  " }, style, p)
-                }
+                Event::TaskListMarker(ok) => self.append(
+                    match (*ok, style.hide_emoji) {
+                        (true, true) => "[x]  ",
+                        (false, true) => "[ ]  ",
+                        (true, false) => "✅  ",
+                        (false, false) => "⚪  ",
+                    },
+                    style,
+                    p,
+                ),
                 Event::FootnoteReference(n) => {
                     style.ink = p.accent;
                     self.append(&format!("[{n}]"), style, p);
@@ -613,7 +653,7 @@ fn table(ui: &mut Ui, align: &[Alignment], rows: &[Node]) {
                                     ),
                                     |ui| {
                                         let mut line = Inline::default();
-                                        let mut style = Style::body(p);
+                                        let mut style = Style::response(ui, p);
                                         style.size = 15.;
                                         style.strong = header;
                                         for n in body {
@@ -660,7 +700,7 @@ fn flush(ui: &mut Ui, line: &mut Inline) {
 }
 fn blocks(ui: &mut Ui, nodes: &[Node], streaming: bool) {
     let p = Palette::ui(ui);
-    let normal = Style::body(p);
+    let normal = Style::response(ui, p);
     let mut line = Inline::default();
     for (i, node) in nodes.iter().enumerate() {
         let tail = streaming && i + 1 == nodes.len();
@@ -799,6 +839,19 @@ mod tests {
             finish_line(&mut input);
             assert_eq!(input, want);
         }
+    }
+    #[test]
+    fn no_emoji_preserves_words_and_literal_code() {
+        let p = Palette::of(true);
+        let mut style = Style::body(p);
+        style.hide_emoji = true;
+        let mut line = Inline::default();
+        line.append("🧑🏽‍💻  Текст🔥слово ✅", style, p);
+        assert!(line.icons.is_empty());
+        assert_eq!(line.job.text, "Текст слово [x]");
+        style.code = true;
+        line.append(" 🚀", style, p);
+        assert!(line.job.text.ends_with(" 🚀"));
     }
     #[test]
     fn glyphs_emoji_and_links() {

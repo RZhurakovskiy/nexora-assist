@@ -7,3 +7,4 @@
 **/auth.json
 **/profiles.json
 .env*
+/AGENTS.md
