@@ -1465,7 +1465,42 @@ mod tests {
                 }]);
             }
         }
-        assert_eq!(desk.tabs[0].effort(), Some("low"));
+        let scene = frame(vec![]);
+        // The popup and the closed picker both display the clicked level.
+        assert_eq!(
+            scene
+                .shapes
+                .iter()
+                .filter(
+                    |s| matches!(&s.shape,egui::Shape::Text(txt) if txt.galley.text()=="Быстрый")
+                )
+                .count(),
+            2
+        );
+        let point = |name| {
+            scene
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(txt) if txt.galley.text() == name => {
+                        Some(txt.pos + txt.galley.size() / 2. - egui::vec2(0., 24.))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let start = point("Быстрый");
+        let end = point("Средний");
+        let mouse = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(start), mouse(start, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![mouse(end, false)]);
+        assert_eq!(desk.tabs[0].effort(), Some("medium"));
     }
     #[test]
     fn permissions_reset_on_new_thread_and_lock_during_work() {

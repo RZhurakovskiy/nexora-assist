@@ -1493,6 +1493,97 @@ fn picker(ui: &mut Ui, name: &str, width: f32, fill: Color32, ink: Color32) -> R
     b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     b.on_hover_cursor(CursorIcon::PointingHand)
 }
+fn effort_slider<'a>(ui: &mut Ui, id: Id, levels: &[&'a str], current: &str) -> Option<&'a str> {
+    let colors = Palette::ui(ui);
+    if levels.len() < 2 {
+        if let Some(level) = levels.first() {
+            ui.label(label(level_name(level), 14., colors.accent));
+        }
+        return None;
+    }
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::click_and_drag());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let last = levels.len() - 1;
+    let padding = if last == 3 { 46. } else { 54. };
+    let left = rect.left() + padding;
+    let right = rect.right() - padding;
+    let at = |x: f32| pos2(lerp(left..=right, x), rect.top() + 20.);
+    let mut index = levels.iter().position(|&l| l == current);
+    let mut drag = None;
+    if let Some(pos) = response
+        .interact_pointer_pos()
+        .filter(|_| response.clicked() || response.dragged() || response.drag_stopped())
+    {
+        let fraction = remap_clamp(pos.x, left..=right, 0.0..=1.0);
+        index = Some((fraction * last as f32).round() as usize);
+        if response.dragged() {
+            drag = Some(fraction);
+        }
+        response.request_focus();
+    }
+    if response.has_focus() {
+        let step = ui.input_mut(|i| {
+            if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                1
+            } else if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                -1
+            } else {
+                0
+            }
+        });
+        if step != 0 {
+            index = Some(index.unwrap_or(0).saturating_add_signed(step).min(last));
+        }
+    }
+    let fraction = drag.unwrap_or(index.unwrap_or(0) as f32 / last as f32);
+    let animated = ui.ctx().animate_value_with_time(
+        id.with("position"),
+        fraction,
+        if drag.is_some() { 0. } else { 0.16 },
+    );
+    let x = drag.unwrap_or(animated);
+    let hot = ui.ctx().animate_bool_with_time(
+        id.with("hover"),
+        response.hovered() || response.dragged() || response.has_focus(),
+        0.12,
+    );
+    let p = ui.painter();
+    p.line_segment([at(0.), at(1.)], Stroke::new(5_f32, colors.line));
+    if index.is_some() {
+        p.line_segment([at(0.), at(x)], Stroke::new(5_f32, colors.primary));
+    }
+    for (i, level) in levels.iter().enumerate() {
+        let f = i as f32 / last as f32;
+        let point = at(f);
+        p.circle_filled(
+            point,
+            4.,
+            if f <= x && index.is_some() {
+                colors.primary
+            } else {
+                colors.dim
+            },
+        );
+        p.text(
+            point + vec2(0., 24.),
+            Align2::CENTER_CENTER,
+            level_name(level),
+            font(12.),
+            if Some(i) == index {
+                colors.accent
+            } else {
+                colors.dim
+            },
+        );
+    }
+    let selected = *levels.get(index?)?;
+    p.circle_filled(at(x), 12. + hot * 3., colors.accent.gamma_multiply(0.16));
+    p.circle_filled(at(x), 8. + hot, colors.primary);
+    p.circle_filled(at(x), 4. + hot, Color32::WHITE);
+    (selected != current).then_some(selected)
+}
+
 fn effort_menu(ui: &mut Ui, t: &mut Session) {
     let colors = Palette::ui(ui);
     let id = Id::new(("effort", t.p.id, t.p.chat));
@@ -1519,53 +1610,19 @@ fn effort_menu(ui: &mut Ui, t: &mut Session) {
         AboveOrBelow::Above,
         popup::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_width(218.);
-            ui.spacing_mut().item_spacing.y = 2.;
+            let levels: Vec<_> = session::EFFORTS
+                .into_iter()
+                .filter(|level| {
+                    t.current_model()
+                        .is_some_and(|m| m.levels.iter().any(|e| e == level))
+                })
+                .collect();
+            ui.set_width(if levels.len() == 4 { 352. } else { 278. });
             ui.label(label("  Уровень рассуждения", 13., colors.dim));
-            let supported = t
-                .current_model()
-                .map(|m| m.levels.clone())
-                .unwrap_or_default();
-            for level in session::EFFORTS {
-                let available = supported.iter().any(|e| e == level);
-                let resp = ui.add_enabled(
-                    available,
-                    Button::new(label(
-                        level_name(level),
-                        14.,
-                        if current == level {
-                            colors.accent
-                        } else {
-                            colors.fg
-                        },
-                    ))
-                    .min_size(vec2(ui.available_width(), 34.))
-                    .fill(if current == level {
-                        colors.selected
-                    } else {
-                        Color32::TRANSPARENT
-                    })
-                    .corner_radius(8),
-                );
-                if current == level {
-                    ui.painter().text(
-                        resp.rect.right_center() - vec2(16., 0.),
-                        Align2::CENTER_CENTER,
-                        icon_for("\u{e73e}", "✓"),
-                        symbol(14.),
-                        colors.accent,
-                    );
-                }
-                if resp
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_disabled_hover_text("Недоступно для выбранной модели")
-                    .clicked()
-                {
-                    t.set_effort(level);
-                    ui.memory_mut(|m| m.close_popup());
-                }
+            if let Some(level) = effort_slider(ui, id, &levels, &current) {
+                t.set_effort(level);
             }
-            if supported.is_empty() {
+            if levels.is_empty() {
                 ui.label(label(
                     if t.selected_model().is_none() {
                         "Выберите модель вместо «Авто»"
