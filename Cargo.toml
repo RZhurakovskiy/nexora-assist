@@ -22,6 +22,8 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = {version = "1", features = ["v4", "serde"]}
+url = "2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.31.1", default-features = false, features = ["x11"] }
 wry = { version = "0.58.2", features = ["os-webview", "x11"] }
@@ -29,7 +31,6 @@ gtk = "0.19"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"] }
-url = "2"
 
 [build-dependencies]
 winresource = "0.1"

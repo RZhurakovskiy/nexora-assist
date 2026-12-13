@@ -2,15 +2,15 @@ Nexora Assist 1.0.0
 Independent Windows client for Codex. The original interface and profile manager
 are distributed under the Apache License, Version 2.0.
 
-The Windows bundle includes the unchanged @openai/codex 0.177.4-win32-x64
-package. Source at https://github.com/openai/codex/tree/rust-v0.177.4
+The Windows and Linux bundles include platform binaries from
+@openai/codex 0.177.4 for win32-x64 and linux-x64 respectively. Source at https://github.com/openai/codex/tree/rust-v0.177.4
 See LICENSE, licenses/ and engine/codex-resources/voice for notices.
 Rust dependencies are listed with their licenses in the binary archive.
 clipboard-win by Douman is used under the Boost Software License 1.0,
 included with the error-code notice. The egui license applies to egui,
 eframe, egui_glow, egui-winit, emath, ecolor, epaint and epaint_default_fonts.
 
-The browser directory contains Microsoft Edge WebView2 Fixed Version Runtime
+On Windows, the browser directory contains Microsoft Edge WebView2 Fixed Version Runtime
 159.0.4402.55 x64. WebView2 and its loader are Microsoft components distributed
 under their own terms, not under the license of this client.
 https://developer.microsoft.com/en-us/microsoft-edge/webview2/
