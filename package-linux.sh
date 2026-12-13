@@ -56,7 +56,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Roman Zhurakovskiy <130534672+RZhurakovskiy@users.noreply.github.com>
 Homepage: https://github.com/RZhurakovskiy/nexora-assist
-Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libgtk-3-0t64, libwebkit2gtk-4.1-0, libx11-6, libxkbcommon-x11-0, libgl1, libegl1, fonts-dejavu-core, xdg-utils, ca-certificates
+Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libgtk-3-0t64, libwebkit2gtk-4.1-0, libx11-6, libxkbcommon-x11-0, libgl1, libegl1, fonts-dejavu-core, xdg-utils, libnotify-bin, ca-certificates
 Recommends: gnome-keyring, xwayland
 Description: Nexora Assist desktop client for Codex
  Native GTK web preview, independent profiles and formatted conversations.

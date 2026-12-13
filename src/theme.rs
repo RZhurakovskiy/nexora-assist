@@ -172,6 +172,7 @@ mod tests {
         desk.persist(Some(&ctx));
         assert!(desk.writing.is_some());
         desk.font = Typeface::Mono;
+        desk.mute_notifications = true;
         desk.appearance = Appearance::Light;
         desk.persist(Some(&ctx));
         desk.save();
@@ -183,6 +184,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap(),
         );
         assert_eq!(restored.font, Typeface::Mono);
+        assert!(restored.mute_notifications);
         assert!(restored.appearance == Appearance::Light);
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(root).unwrap();

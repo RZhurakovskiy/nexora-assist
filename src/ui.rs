@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::Value;
-use session::s;
+use session::{s, ChatAction};
 
 use theme::{Appearance, Palette};
 
@@ -352,8 +352,11 @@ fn primary(ui: &mut Ui, txt: &str) -> bool {
     .clicked()
 }
 fn row(ui: &mut Ui, icon: &str, name: &str, selected: bool) -> Response {
+    sized_row(ui, icon, name, selected, ui.available_width())
+}
+fn sized_row(ui: &mut Ui, icon: &str, name: &str, selected: bool, width: f32) -> Response {
     let colors = Palette::ui(ui);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 34.), Sense::click());
     let p = ui.painter().with_clip_rect(r.shrink(1.));
     if selected || resp.hovered() {
         p.rect_filled(
@@ -378,11 +381,14 @@ fn row(ui: &mut Ui, icon: &str, name: &str, selected: bool) -> Response {
         symbol(15.),
         color,
     );
-    p.text(
-        r.left_center() + vec2(36., -1.),
-        Align2::LEFT_CENTER,
-        short(name, 25),
-        font(14.),
+    let mut job = text::LayoutJob::simple_singleline(short(name, 100), font(14.), color);
+    job.wrap.max_width = (width - 42.).max(1.);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let text = p.layout_job(job);
+    p.galley(
+        r.left_center() + vec2(36., -text.size().y / 2.),
+        text,
         color,
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -908,6 +914,7 @@ impl Desk {
         let mut pick = None;
         let mut more = None;
         let mut boot = None;
+        let mut action = None;
         ScrollArea::vertical()
             .id_salt((
                 "history",
@@ -918,12 +925,28 @@ impl Desk {
             .min_scrolled_height(0.)
             .show(ui, |ui| {
                 ui.add_space(6.);
-                ui.add(
-                    TextEdit::singleline(&mut self.tabs[self.active].search)
-                        .hint_text(label("Поиск по чатам", 14., colors.dim))
-                        .desired_width(f32::INFINITY)
-                        .margin(vec2(10., 7.)),
-                );
+                ui.horizontal(|ui| {
+                    let t = &mut self.tabs[self.active];
+                    ui.add(
+                        TextEdit::singleline(&mut t.search)
+                            .hint_text(label("Поиск по чатам", 14., colors.dim))
+                            .desired_width((ui.available_width() - 94.).max(60.))
+                            .margin(vec2(10., 7.)),
+                    );
+                    if ui
+                        .add_enabled(
+                            t.state == State::Ready,
+                            Button::new(label("Архив", 13., colors.accent))
+                                .min_size(vec2(60., 32.)),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Архив текущего профиля")
+                        .clicked()
+                    {
+                        t.load_archive(false);
+                        self.footer = Some(Footer::Archive);
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label(label(
                         if mode {
@@ -993,28 +1016,44 @@ impl Desk {
                             if t.is_chat(thread) != mode {
                                 continue;
                             }
-                            let name = thread["name"]
-                                .as_str()
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| thread["preview"].as_str())
-                                .unwrap_or("Чат");
+                            let name = thread_name(thread);
                             if !query.is_empty() && !name.to_lowercase().contains(&query) {
                                 continue;
                             }
                             found = true;
                             let opened = thread["id"] == t.thread && mode == t.p.chat;
-                            ui.add_enabled_ui(index != self.active || !t.busy || opened, |ui| {
-                                if row(
-                                    ui,
-                                    icon_for("\u{e8bd}", "□"),
-                                    name,
-                                    opened && index == self.active,
-                                )
-                                .on_hover_text(short(name, 150))
-                                .clicked()
-                                {
-                                    pick = Some((index, s(&thread["id"])));
-                                }
+                            let mine = index == self.active;
+                            ui.push_id(s(&thread["id"]), |ui| {
+                                ui.horizontal(|ui| {
+                                    let width = (ui.available_width()
+                                        - if mine { 40. } else { 0. })
+                                    .max(40.);
+                                    ui.add_enabled_ui(!mine || !t.busy || opened, |ui| {
+                                        if sized_row(
+                                            ui,
+                                            icon_for("\u{e8bd}", "□"),
+                                            name,
+                                            opened && mine,
+                                            width,
+                                        )
+                                        .on_hover_text(short(name, 150))
+                                        .clicked()
+                                        {
+                                            pick = Some((index, s(&thread["id"])));
+                                        }
+                                    });
+                                    if mine {
+                                        ui.add_enabled_ui(t.can_manage_threads(), |ui| {
+                                            if let Some(choice) = thread_menu(ui, false) {
+                                                action = Some((
+                                                    choice,
+                                                    s(&thread["id"]),
+                                                    short(name, 100),
+                                                ));
+                                            }
+                                        });
+                                    }
+                                });
                             });
                         }
                         if !found && !t.listing() {
@@ -1046,6 +1085,9 @@ impl Desk {
         }
         if let Some((i, id)) = pick {
             self.visit(i, mode, id, ctx);
+        }
+        if let Some((choice, id, name)) = action {
+            self.thread_action(choice, id, name, false);
         }
     }
     pub fn render(&mut self, ctx: &Context) {
@@ -1569,7 +1611,8 @@ fn model_and_send(ui: &mut Ui, t: &mut Session, submit: &mut bool) {
                 {
                     t.interrupt();
                 }
-            } else if ui
+            }
+            if ui
                 .add_enabled(
                     t.can_submit(),
                     Button::new(
@@ -1582,10 +1625,18 @@ fn model_and_send(ui: &mut Ui, t: &mut Session, submit: &mut bool) {
                     .fill(colors.primary),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Отправить · Enter")
+                .on_hover_text(if t.task_running() {
+                    "Дополнить текущую задачу · Enter"
+                } else {
+                    "Отправить · Enter"
+                })
                 .clicked()
             {
                 *submit = true;
+            }
+            if t.task_running() {
+                ui.label(label("Дополнить задачу", 13., colors.dim));
+                return;
             }
             if t.busy {
                 ui.disable();
@@ -1970,6 +2021,7 @@ fn composer(ui: &mut Ui, t: &mut Session) {
                     .on_hover_text(t.project_path().display().to_string());
             }
             attachments(ui, t);
+            let running = t.task_running();
             ScrollArea::vertical()
                 .max_height(105.)
                 .id_salt(("draft", t.p.chat))
@@ -1983,7 +2035,9 @@ fn composer(ui: &mut Ui, t: &mut Session) {
                             .frame(false)
                             .font(font(16.))
                             .hint_text(label(
-                                if t.p.chat {
+                                if running {
+                                    "Добавьте уточнение к текущей задаче…"
+                                } else if t.p.chat {
                                     "Напишите сообщение…"
                                 } else {
                                     "Поручите задачу Codex…"
@@ -2020,7 +2074,7 @@ fn composer(ui: &mut Ui, t: &mut Session) {
                         }
                     }
                     if response.has_focus()
-                        && !t.busy
+                        && t.can_submit()
                         && !t.skills.open
                         && ui.is_enabled()
                         && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
@@ -2512,6 +2566,15 @@ fn message(ui: &mut Ui, v: &Value, chat: bool, recent: bool, images: &[crate::ph
                 .show(ui, |ui| {
                     markdown::plain(ui, &text);
                     message_images(ui, images);
+                    match v["addition"].as_str() {
+                        Some("pending") => {
+                            ui.label(label("Отправляю дополнение…", 12., colors.dim));
+                        }
+                        Some("accepted") => {
+                            ui.label(label("✓ Дополнение принято", 12., colors.accent));
+                        }
+                        _ => {}
+                    }
                     if v["unsent"] == true {
                         ui.horizontal(|ui| {
                             ui.label(label("Не отправлено", 13., colors.warn));
@@ -2762,6 +2825,86 @@ mod tests {
         assert_eq!(reset_text(&json!({"resetsAt":0})), "Ожидаем обновления");
     }
 
+    fn click_caption(d: &mut Desk, ctx: &Context, caption: &str) {
+        let mut frame = |events| {
+            ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 540.))),
+                    ..Default::default()
+                },
+                |ctx| d.render(ctx),
+            )
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let scene = frame(vec![]);
+        let pos = scene
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|s| match &s.shape {
+                Shape::Text(txt) if txt.galley.text() == caption => {
+                    Some(txt.pos + txt.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {caption}"));
+        frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+
+    #[test]
+    fn delete_requires_confirmation_in_history_and_archive() {
+        for archived in [false, true] {
+            let ctx = Context::default();
+            let mut d = Desk::new(&ctx, std::env::temp_dir(), Index::default());
+            let mut t = Session::new(Profile::new());
+            t.state = State::Ready;
+            let item = json!({"name":"Пример","id":"one"});
+            if archived {
+                t.archive.threads.push(item);
+                d.footer = Some(Footer::Archive);
+            } else {
+                t.threads.push(item);
+            }
+            d.tabs.push(t);
+            for decision in ["Отмена", "Удалить чат"] {
+                click_caption(&mut d, &ctx, "•••");
+                click_caption(&mut d, &ctx, "Удалить…");
+                assert!(d.footer == Some(Footer::Delete));
+                assert!(!d.tabs[0].busy);
+                click_caption(&mut d, &ctx, decision);
+                assert_eq!(d.tabs[0].busy, decision == "Удалить чат");
+            }
+        }
+    }
+
+    #[test]
+    fn notes_sync_and_forget() {
+        let ctx = Context::default();
+        let mut d = Desk::new(&ctx, std::env::temp_dir(), Index::default());
+        d.tabs = vec![Session::new(Profile::new()), Session::new(Profile::new())];
+        d.tabs[0].state = State::Ready;
+        d.footer = Some(Footer::Memory);
+        d.note_draft = "Пример общей заметки".into();
+        click_caption(&mut d, &ctx, "Запомнить для всех");
+        assert!(d
+            .tabs
+            .iter()
+            .all(|t| t.memory.contains("Пример общей заметки")));
+        click_caption(&mut d, &ctx, "Забыть");
+        assert!(d.notes.is_empty() && d.tabs.iter().all(|t| t.memory.is_empty()));
+    }
+
     fn ui_frame(ctx: &Context, t: &mut Session, events: Vec<Event>) -> FullOutput {
         ctx.run(
             RawInput {
@@ -2833,6 +2976,37 @@ mod tests {
             .any(|p| matches!(&p.primitive, epaint::Primitive::Mesh(m) if m.texture_id==tex)));
     }
     #[test]
+    fn enter_during_a_turn_sends_an_addition() {
+        let ctx = Context::default();
+        setup(&ctx, Default::default());
+        let mut t = Session::new(Profile::new());
+        t.state = State::Ready;
+        t.thread = "thread".into();
+        t.turn = "turn".into();
+        t.busy = true;
+        t.live.begin();
+        for _ in 0..3 {
+            ui_frame(&ctx, &mut t, vec![]);
+        }
+        click(&ctx, &mut t, pos2(180., 441.));
+        ui_frame(&ctx, &mut t, vec![Event::Text("Уточнение".into())]);
+        ui_frame(
+            &ctx,
+            &mut t,
+            vec![Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(t.messages[0]["addition"], "pending");
+        assert_eq!(t.turn, "turn");
+        assert!(t.busy && t.draft.is_empty());
+    }
+
+    #[test]
     fn composer_enter_and_button_submit_before_server() {
         for via_enter in [true, false] {
             let ctx = Context::default();
@@ -2868,14 +3042,236 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Footer {
     Settings,
+    Memory,
+    Archive,
+    Delete,
     About,
     Network,
 }
 
+pub struct DeleteTarget {
+    profile: Uuid,
+    id: String,
+    name: String,
+    archived: bool,
+}
+
+fn thread_name(thread: &Value) -> &str {
+    thread["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| thread["preview"].as_str().filter(|s| !s.trim().is_empty()))
+        .unwrap_or("Без названия")
+}
+
+fn thread_menu(ui: &mut Ui, archived: bool) -> Option<ChatAction> {
+    let c = Palette::ui(ui);
+    let mut choice = None;
+    ui.menu_button(label("•••", 13., c.dim), |ui| {
+        ui.set_min_width(142.);
+        let (caption, action) = if archived {
+            ("Восстановить", ChatAction::Restore)
+        } else {
+            ("В архив", ChatAction::Archive)
+        };
+        if ui
+            .button(caption)
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .clicked()
+        {
+            choice = Some(action);
+            ui.close_menu();
+        }
+        if ui
+            .button(label("Удалить…", 14., c.warn))
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .clicked()
+        {
+            choice = Some(ChatAction::Delete);
+            ui.close_menu();
+        }
+    })
+    .response
+    .on_hover_cursor(CursorIcon::PointingHand)
+    .on_hover_text("Действия с чатом");
+    choice
+}
+
 impl Desk {
+    fn thread_action(&mut self, choice: ChatAction, id: String, name: String, archived: bool) {
+        let t = &mut self.tabs[self.active];
+        if choice == ChatAction::Delete {
+            self.delete_target = Some(DeleteTarget {
+                profile: t.p.id,
+                id,
+                name,
+                archived,
+            });
+            self.footer = Some(Footer::Delete);
+        } else {
+            t.change_thread(choice, &id, archived);
+        }
+    }
+
+    fn archive_panel(&mut self, ui: &mut Ui) {
+        let Some(t) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let colors = Palette::ui(ui);
+        ui.label(title(
+            if t.p.chat {
+                "Архив бесед"
+            } else {
+                "Архив Codex"
+            },
+            20.,
+        ));
+        ui.label(label(short(t.p.name(), 46), 14., colors.dim));
+        ui.separator();
+        let mut action = None;
+        let mut found = false;
+        ScrollArea::vertical()
+            .id_salt(("archive", t.p.id, t.p.chat))
+            .auto_shrink([false, true])
+            .max_height((ui.ctx().screen_rect().height() - 246.).clamp(90., 380.))
+            .show(ui, |ui| {
+                for thread in &t.archive.threads {
+                    if t.is_chat(thread) != t.p.chat {
+                        continue;
+                    }
+                    found = true;
+                    let name = thread_name(thread);
+                    ui.push_id(s(&thread["id"]), |ui| {
+                        ui.horizontal(|ui| {
+                            let width = (ui.available_width() - 44.).max(60.);
+                            ui.allocate_ui_with_layout(
+                                vec2(width, 30.),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.set_width(width);
+                                    ui.add(Label::new(name).truncate())
+                                        .on_hover_text(short(name, 200));
+                                },
+                            );
+                            ui.add_enabled_ui(t.can_manage_threads(), |ui| {
+                                if let Some(choice) = thread_menu(ui, true) {
+                                    action = Some((choice, s(&thread["id"]), short(name, 100)));
+                                }
+                            });
+                        });
+                    });
+                }
+                if !found && !t.archive.loading && t.archive.error.is_empty() {
+                    ui.label(label("В архиве этого режима нет чатов", 14., colors.dim));
+                }
+                if t.archive.loading {
+                    ui.spinner();
+                } else if t.archive.more.is_some() && ui.button("Загрузить ещё").clicked()
+                {
+                    t.load_archive(true);
+                }
+            });
+        if !t.archive.error.is_empty() {
+            ui.colored_label(colors.warn, short(&t.archive.error, 140));
+        }
+        if let Some((choice, id, name)) = action {
+            self.thread_action(choice, id, name, true);
+        }
+    }
+    fn memory_panel(&mut self, ui: &mut Ui) {
+        let c = Palette::ui(ui);
+        ui.label(title("Общая память", 21.));
+        ui.label(label("Заметки хранятся на этом компьютере и отправляются с каждым запросом во всех профилях, в чате и Codex. Не добавляйте пароли и ключи.",14.,c.dim));
+        ScrollArea::vertical()
+            .id_salt("note-editor")
+            .max_height(68.)
+            .show(ui, |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut self.note_draft)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(500)
+                        .margin(vec2(10., 8.))
+                        .hint_text("Например, отвечай мне по-русски"),
+                );
+            });
+        let note = self.note_draft.trim();
+        let can_add =
+            !note.is_empty() && self.notes.len() < 20 && !self.notes.iter().any(|v| v == note);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(can_add, Button::new("Запомнить для всех"))
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.notes.push(self.note_draft.trim().to_owned());
+                self.note_draft.clear();
+                self.share_notes();
+            }
+            ui.label(label(
+                format!("{} / 20 заметок", self.notes.len()),
+                13.,
+                c.dim,
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(label(
+                    format!("{} / 500", self.note_draft.chars().count()),
+                    13.,
+                    c.dim,
+                ));
+            });
+        });
+        ui.separator();
+        let mut remove = None;
+        ScrollArea::vertical()
+            .id_salt("notes")
+            .max_height((ui.ctx().screen_rect().height() - 410.).clamp(72., 300.))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if self.notes.is_empty() {
+                    ui.label(label(
+                        "Пока нет заметок. Чаты автоматически не запоминаются.",
+                        13.,
+                        c.dim,
+                    ));
+                }
+                for (i, note) in self.notes.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    ui.horizontal_top(|ui| {
+                        let width = (ui.available_width() - 94.).max(80.);
+                        ui.allocate_ui_with_layout(
+                            vec2(width, 28.),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(width);
+                                ui.add(Label::new(note).wrap());
+                            },
+                        );
+                        if ui
+                            .button(label("Забыть", 13., c.warn))
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                }
+            });
+        if let Some(i) = remove {
+            self.notes.remove(i);
+            self.share_notes();
+        }
+        ui.label(label(
+            "Удаление заметки не меняет уже отправленные сообщения и историю.",
+            12.,
+            c.dim,
+        ));
+    }
     fn status_bar(&mut self, ctx: &Context, colors: Palette) {
         self.network.tick(ctx, self.show_country);
         TopBottomPanel::bottom("connection-status")
@@ -2946,18 +3342,65 @@ impl Desk {
                         {
                             self.hide_emoji = !self.hide_emoji;
                         }
+                        if !self.notes.is_empty() {
+                            ui.separator();
+                            if ui
+                                .add(
+                                    Button::new(label(
+                                        format!("Память · {}", self.notes.len()),
+                                        12.,
+                                        colors.accent,
+                                    ))
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(
+                                    "Общие заметки отправляются с запросами всех профилей",
+                                )
+                                .clicked()
+                            {
+                                self.footer = Some(Footer::Memory);
+                            }
+                        }
                     });
                 });
             });
         ctx.data_mut(|d| d.insert_temp(Id::new("no-emoji"), self.hide_emoji));
         let Some(view) = self.footer else { return };
         let mut close = false;
-        let modal=Modal::new(Id::new("footer-dialog")).frame(Frame::new().fill(colors.card).corner_radius(18).inner_margin(24)).show(ctx,|ui|{
-            ui.set_width(390.);
+        let modal=Modal::new(Id::new(("footer-dialog",view))).frame(Frame::new().fill(colors.card).corner_radius(18).inner_margin(24)).show(ctx,|ui|{
+            ui.set_width(if matches!(view,Footer::Memory|Footer::Archive) {460.} else {390.});
             ui.spacing_mut().item_spacing.y=10.;
             match view {
+                Footer::Memory=>self.memory_panel(ui),
+                Footer::Archive=>self.archive_panel(ui),
+                Footer::Delete=>{
+                    if let Some((target,t))=self.delete_target.as_ref().zip(self.tabs.get_mut(self.active)).filter(|(target,t)|target.profile==t.p.id) {
+                        ui.label(title("Удалить чат?",21.));
+                        ui.label(label(short(t.p.name(),46),13.,colors.dim));
+                        ui.label(format!("«{}»",target.name));
+                        ui.label("Чат будет удалён из локальной истории этого профиля. Восстановить его из архива не получится. Файлы проекта сохранятся.");
+                        ui.horizontal(|ui|{
+                            if ui.button("Отмена").clicked(){close=true;}
+                            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                                if ui.add_enabled(t.can_manage_threads(),Button::new(label("Удалить чат",14.,colors.warn))).on_hover_cursor(CursorIcon::PointingHand).clicked(){
+                                    t.change_thread(ChatAction::Delete,&target.id,target.archived);
+                                    close=true;
+                                }
+                            });
+                        });
+                    } else {close=true;}
+                }
                 Footer::Settings => {
+                    ui.spacing_mut().item_spacing.y=8.;
                     ui.label(title("Настройки",22.));
+                    let mut enabled=!self.mute_notifications;
+                    if ui.checkbox(&mut enabled,"Уведомлять о завершении работы").changed(){
+                        self.mute_notifications=!enabled;
+                    }
+                    if ui.button(label(format!("Общая память  ·  {}",self.notes.len()),14.,colors.accent)).on_hover_cursor(CursorIcon::PointingHand).clicked(){
+                        self.footer=Some(Footer::Memory);
+                    }
                     ui.label(label("Тема",13.,colors.dim));
                     ui.horizontal_wrapped(|ui|{
                         for (choice, name) in [(Appearance::System,"Системная"),(Appearance::Light,"Светлая"),(Appearance::Dark,"Тёмная")] {
@@ -3015,10 +3458,24 @@ impl Desk {
                     }
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{close=ui.button("Закрыть").clicked();});
+            if view!=Footer::Delete {
+                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{close=ui.button("Закрыть").clicked();});
+            }
         });
-        if close || modal.should_close() {
-            self.footer = None
+        if self.footer == Some(view) && (close || modal.should_close()) {
+            self.footer = if view == Footer::Delete
+                && self
+                    .delete_target
+                    .take()
+                    .is_some_and(|target| target.archived)
+            {
+                Some(Footer::Archive)
+            } else {
+                None
+            };
+            if view == Footer::Memory {
+                self.note_draft.clear();
+            }
         }
     }
 }

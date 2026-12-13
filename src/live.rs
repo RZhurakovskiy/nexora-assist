@@ -30,13 +30,21 @@ fn trim_output(s: &mut String) {
         s.replace_range(..start, "…\n");
     }
 }
+pub fn memory_part(index: usize, part: &Value) -> bool {
+    index > 0
+        && part["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with(crate::session::MEMORY_PREFIX))
+}
 // The session holds thumbnails separately. Keep encoded data out of the transcript.
 fn display_content(content: &Value) -> Value {
     match content.as_array() {
         Some(parts) => Value::Array(
             parts
                 .iter()
-                .map(|part| match part["type"].as_str() {
+                .enumerate()
+                .filter(|(i, part)| !memory_part(*i, part))
+                .map(|(_, part)| match part["type"].as_str() {
                     Some("image" | "localImage") => json!({"type":"image"}),
                     _ => part.clone(),
                 })

@@ -4,6 +4,7 @@ mod engine;
 mod live;
 mod markdown;
 mod network;
+mod notify;
 #[cfg(test)]
 mod offline_test;
 mod photos;
@@ -21,6 +22,10 @@ use uuid::Uuid;
 #[derive(Serialize, Deserialize, Default, PartialEq)]
 struct Index {
     #[serde(default)]
+    mute_notifications: bool,
+    #[serde(default)]
+    notes: Vec<String>,
+    #[serde(default)]
     font: theme::Typeface,
     #[serde(default)]
     appearance: theme::Appearance,
@@ -33,6 +38,11 @@ struct Index {
 }
 
 struct Desk {
+    notifier: notify::Notifier,
+    mute_notifications: bool,
+    notes: Vec<String>,
+    note_draft: String,
+    delete_target: Option<ui::DeleteTarget>,
     font: theme::Typeface,
     writing: Option<std::thread::JoinHandle<(Index, std::io::Result<()>)>>,
     failed_write: Option<Index>,
@@ -64,6 +74,11 @@ impl Desk {
             .unwrap_or_default();
         let tabs = index.profiles.iter().cloned().map(Session::new).collect();
         let mut d = Self {
+            notifier: Default::default(),
+            mute_notifications: index.mute_notifications,
+            notes: index.notes.clone(),
+            note_draft: String::new(),
+            delete_target: None,
             font: index.font,
             writing: None,
             failed_write: None,
@@ -84,10 +99,26 @@ impl Desk {
             allow_close: false,
             warning: String::new(),
         };
+        d.share_notes();
         if !d.tabs.is_empty() {
             d.select(active, ctx);
         }
         d
+    }
+    fn share_notes(&mut self) {
+        let context: std::sync::Arc<str> = if self.notes.is_empty() {
+            "".into()
+        } else {
+            format!(
+                "{}{}",
+                session::MEMORY_PREFIX,
+                serde_json::json!(self.notes)
+            )
+            .into()
+        };
+        for t in &mut self.tabs {
+            t.memory = context.clone();
+        }
     }
     fn sync_previews(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let visible = self.reading.is_none()
@@ -131,6 +162,8 @@ impl Desk {
             }
         }
         let index = Index {
+            mute_notifications: self.mute_notifications,
+            notes: self.notes.clone(),
             font: self.font,
             appearance: self.appearance,
             hide_emoji: self.hide_emoji,
@@ -236,6 +269,7 @@ impl Desk {
         }
         let i = self.tabs.len();
         self.tabs.push(Session::new(Profile::new()));
+        self.share_notes();
         self.active = i;
         self.save();
         if self.warning.is_empty() {
@@ -284,9 +318,13 @@ impl eframe::App for Desk {
                 },
             ));
         }
-        for t in &mut self.tabs {
+        for (i, t) in self.tabs.iter_mut().enumerate() {
             t.poll(ctx);
+            if std::mem::take(&mut t.completed_notice) && !self.mute_notifications {
+                self.notifier.show(frame, t.p.chat, i);
+            }
         }
+        self.notifier.tick(ctx);
         self.remove_finished(ctx);
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.unread = false;
