@@ -244,6 +244,7 @@ pub struct Session {
     pub busy: bool,
     pub live: crate::live::Live,
     pub preview: crate::browser::Preview,
+    pub dots: crate::browser::Preview,
     pub unread: bool,
     pub full_access: bool,
     parked: Parked,
@@ -317,6 +318,7 @@ impl Session {
         self.thumbnails.clear();
         self.live = Default::default();
         self.preview = Default::default();
+        self.dots = Default::default();
         self.threads.clear();
         self.archive = Archive::default();
         self.changing = None;
@@ -562,6 +564,7 @@ impl Session {
         self.thumbnails.clear();
         self.live = Default::default();
         self.preview = Default::default();
+        self.dots.open = false;
         self.next_page = None;
         self.approvals.clear();
         if !self.thread.is_empty() {

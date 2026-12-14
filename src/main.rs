@@ -128,14 +128,14 @@ impl Desk {
             && !self.close
             && !ctx.memory(|m| m.any_popup_open());
         for (i, t) in self.tabs.iter_mut().enumerate() {
+            let active = visible && i == self.active && t.state == State::Ready;
             if t.preview.loaded() || t.preview.open {
                 let path = self.root.join("browser-data").join(t.p.id.to_string());
-                t.preview.sync(
-                    frame,
-                    ctx,
-                    &path,
-                    visible && i == self.active && t.state == State::Ready,
-                );
+                t.preview.sync(frame, ctx, &path, active && !t.dots.open);
+            }
+            if t.dots.loaded() || t.dots.open {
+                let path = self.root.join("browser-data").join(format!("dots-{}", t.p.id));
+                t.dots.sync(frame, ctx, &path, active);
             }
         }
     }
@@ -256,6 +256,7 @@ impl Desk {
             t.open_chat(chat, thread);
         } else {
             t.preview.open = false;
+            t.dots.open = false;
         }
         ctx.request_repaint();
     }
@@ -312,7 +313,7 @@ impl eframe::App for Desk {
                 gtk::main_iteration_do(false);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(
-                if self.tabs.iter().any(|t| t.preview.open) {
+                if self.tabs.iter().any(|t| t.preview.open || t.dots.open) {
                     16
                 } else {
                     250

@@ -122,7 +122,17 @@ pub struct Preview {
     target: Option<String>,
     native: Option<Native>,
 }
+pub const DOTS_URL: &str = "https://chatgpt.com/dots/";
+
 impl Preview {
+    pub fn show_dots(&mut self) {
+        self.open = true;
+        if !self.loaded() {
+            self.address = DOTS_URL.into();
+            self.go();
+        }
+    }
+
     pub fn open_request(&mut self, text: &str) -> bool {
         if let Some(address) = requested_site(text) {
             self.address = address;
@@ -290,6 +300,14 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dots_opens_the_official_site_without_a_project_launch() {
+        let mut dots = Preview::default();
+        dots.show_dots();
+        assert!(dots.open && !dots.awaiting);
+        assert_eq!(dots.target.as_deref(), Some("https://chatgpt.com/dots/"));
+    }
     #[test]
     fn web_navigation() {
         for (input, expected) in [

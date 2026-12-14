@@ -1229,6 +1229,14 @@ impl Desk {
                             folder_button(ui, t, true);
                         }
                     });
+                    ui.add_enabled_ui(t.state == State::Ready, |ui| {
+                        if row(ui, icon_for("\u{e712}", "⋯"), "OpenAI Dots", t.dots.open)
+                            .on_hover_text("Открыть Dots с отдельным входом в ChatGPT")
+                            .clicked()
+                        {
+                            t.dots.show_dots();
+                        }
+                    });
                 });
                 self.history_panel(ui, ctx);
             });
@@ -2241,7 +2249,44 @@ fn browser_panel(ui: &mut Ui, t: &mut Session) {
         });
     }
 }
+fn dots_panel(ui: &mut Ui, dots: &mut crate::browser::Preview) {
+    let url = crate::browser::DOTS_URL;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Назад").clicked() {
+            dots.open = false;
+        }
+        if ui.button("К Dots").clicked() {
+            dots.address = url.into();
+            dots.go();
+        }
+        if ui.button("Открыть в браузере").clicked() {
+            ui.ctx().open_url(OpenUrl::new_tab(url));
+        }
+        if ui.button("Закрыть Dots").clicked() {
+            *dots = Default::default();
+        }
+    });
+    if !dots.open {
+        return;
+    }
+    if let Ok(page) = url::Url::parse(&dots.address) {
+        ui.label(label(
+            format!("Отдельный вход в ChatGPT · {}", page.origin().ascii_serialization()),
+            13.,
+            Palette::ui(ui).dim,
+        ));
+    }
+    if !dots.error.is_empty() {
+        ui.colored_label(Palette::ui(ui).warn, &dots.error);
+    }
+    dots.area = Some(ui.available_rect_before_wrap());
+}
+
 fn chat(ui: &mut Ui, t: &mut Session) {
+    if t.dots.open {
+        dots_panel(ui, &mut t.dots);
+        return;
+    }
     if t.preview.open {
         browser_panel(ui, t);
         return;
