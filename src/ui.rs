@@ -300,7 +300,7 @@ fn mode_switch(ui: &mut Ui, r: Rect, t: &mut Session) {
     for (chat, name, width) in [(true, "Обычный чат", 128.), (false, "Codex", 94.)] {
         let area = Rect::from_min_size(pos2(x, r.top()), vec2(width, r.height()));
         x += width;
-        let active = t.p.chat == chat;
+        let active = t.p.chat == chat && t.p.assistant.is_none();
         let b = ui
             .interact(area, ui.id().with(("mode", chat)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -333,6 +333,12 @@ fn mode_switch(ui: &mut Ui, r: Rect, t: &mut Session) {
             );
         }
         if b.clicked() {
+            t.preview.open = false;
+            t.dots.open = false;
+            #[cfg(windows)]
+            {
+                t.desktop_dot.open = false;
+            }
             t.switch_mode(chat);
         }
         if t.busy {
@@ -911,6 +917,7 @@ impl Desk {
     fn history_panel(&mut self, ui: &mut Ui, ctx: &Context) {
         let colors = Palette::ui(ui);
         let mode = self.tabs[self.active].p.chat;
+        let assistant = self.tabs[self.active].p.assistant;
         let mut pick = None;
         let mut more = None;
         let mut boot = None;
@@ -1014,7 +1021,7 @@ impl Desk {
                         }
                         let mut found = false;
                         for thread in &t.threads {
-                            if t.is_chat(thread) != mode {
+                            if !t.matches_mode(thread, mode, assistant) {
                                 continue;
                             }
                             let name = thread_name(thread);
@@ -1229,14 +1236,80 @@ impl Desk {
                             folder_button(ui, t, true);
                         }
                     });
-                    ui.add_enabled_ui(t.state == State::Ready, |ui| {
-                        if row(ui, icon_for("\u{e712}", "⋯"), "OpenAI Dots", t.dots.open)
+                    let mut modes = |ui: &mut Ui, menu: bool| {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            if row(
+                                ui,
+                                icon_for("\u{e77b}", "●"),
+                                "Помощник",
+                                t.p.assistant == Some(session::PERSONAL),
+                            )
+                            .on_hover_text("Личная беседа · лимиты Codex")
+                            .clicked()
+                            {
+                                t.assistant_mode(session::PERSONAL);
+                                if menu {
+                                    ui.close_menu();
+                                }
+                            }
+                            let custom = t.p.assistant.filter(|id| *id != session::PERSONAL);
+                            if row(ui, icon_for("\u{e716}", "⋯"), "Мои Dots", custom.is_some())
+                                .on_hover_text("Собственные агенты · лимиты Codex")
+                                .clicked()
+                            {
+                                if let Some(id) = custom.or_else(|| t.p.dots.first().map(|d| d.id))
+                                {
+                                    t.assistant_mode(id);
+                                } else {
+                                    t.add_dot();
+                                }
+                                if menu {
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                        ui.add_enabled_ui(t.state == State::Ready, |ui| {
+                            #[cfg(windows)]
+                            if row(
+                                ui,
+                                icon_for("\u{e8bd}", "●"),
+                                "OpenAI Dot",
+                                t.desktop_dot.open,
+                            )
+                            .on_hover_text("Сообщения из открытого Dot в ChatGPT для Windows")
+                            .clicked()
+                            {
+                                t.dots.open = false;
+                                t.desktop_dot.show();
+                                if menu {
+                                    ui.close_menu();
+                                }
+                            }
+                            #[cfg(not(windows))]
+                            if row(
+                                ui,
+                                icon_for("\u{e712}", "⋯"),
+                                "OpenAI Dot · веб",
+                                t.dots.open,
+                            )
                             .on_hover_text("Открыть Dots с отдельным входом в ChatGPT")
                             .clicked()
-                        {
-                            t.dots.show_dots();
-                        }
-                    });
+                            {
+                                t.dots.show_dots();
+                                if menu {
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    };
+                    if ctx.screen_rect().height() < 660. {
+                        ui.menu_button("Помощник и Dots", |ui| {
+                            ui.set_width(215.);
+                            modes(ui, true);
+                        });
+                    } else {
+                        modes(ui, false);
+                    }
                 });
                 self.history_panel(ui, ctx);
             });
@@ -2045,7 +2118,13 @@ fn composer(ui: &mut Ui, t: &mut Session) {
             ui.horizontal(|ui| {
                 ui.set_height(34.);
                 ui.add_enabled_ui(!t.photos.loading(), |ui| attach_menu(ui, t));
-                if t.p.chat {
+                if t.p.assistant.is_some() {
+                    if ui.add_enabled(!t.busy && t.draft.is_empty(), Button::new("Два помощника"))
+                        .on_hover_text("Добавить просьбу о параллельной работе. Дополнительный расход лимитов Codex.")
+                        .clicked() {
+                        t.draft = "Поручи двум независимым помощникам параллельно выполнить задачу и сравни их результаты. Задача — ".into();
+                    }
+                } else if t.p.chat {
                     ui.add_enabled_ui(!t.busy, |ui| study_menu(ui, t));
                 } else {
                     ui.add_enabled_ui(!t.busy, |ui| folder_button(ui, t, false));
@@ -2097,7 +2176,7 @@ fn composer(ui: &mut Ui, t: &mut Session) {
                     let response = crate::selection::edit(
                         ui,
                         TextEdit::multiline(&mut t.draft)
-                            .id_salt(("text", t.p.id, t.p.chat))
+                            .id_salt(("text", t.p.id, t.p.chat, t.p.assistant))
                             .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
                             .desired_rows(2)
                             .desired_width(f32::INFINITY)
@@ -2271,7 +2350,10 @@ fn dots_panel(ui: &mut Ui, dots: &mut crate::browser::Preview) {
     }
     if let Ok(page) = url::Url::parse(&dots.address) {
         ui.label(label(
-            format!("Отдельный вход в ChatGPT · {}", page.origin().ascii_serialization()),
+            format!(
+                "Отдельный вход в ChatGPT · {}",
+                page.origin().ascii_serialization()
+            ),
             13.,
             Palette::ui(ui).dim,
         ));
@@ -2282,7 +2364,104 @@ fn dots_panel(ui: &mut Ui, dots: &mut crate::browser::Preview) {
     dots.area = Some(ui.available_rect_before_wrap());
 }
 
+fn assistant_header(ui: &mut Ui, t: &mut Session, id: Uuid) {
+    let colors = Palette::ui(ui);
+    let name =
+        t.p.dots
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| {
+                if d.name.trim().is_empty() {
+                    "Dot"
+                } else {
+                    &d.name
+                }
+            })
+            .unwrap_or("Помощник")
+            .to_owned();
+    ui.horizontal_wrapped(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(38., 38.), Sense::hover());
+        ui.painter().circle_filled(r.center(), 18., colors.selected);
+        for i in -1..=1 {
+            let dy = if t.busy {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(40));
+                (ui.input(|s| s.time) as f32 * 5. + i as f32).sin() * 3.
+            } else {
+                0.
+            };
+            ui.painter()
+                .circle_filled(r.center() + vec2(8. * i as f32, dy), 2.6, colors.accent);
+        }
+        ui.add_enabled_ui(!t.busy, |ui| {
+            if id == session::PERSONAL {
+                ui.label(title(&name, 18.));
+            } else {
+                let mut selected = id;
+                ComboBox::from_id_salt("my-dots")
+                    .selected_text(short(&name, 24))
+                    .show_ui(ui, |ui| {
+                        for dot in &t.p.dots {
+                            ui.selectable_value(&mut selected, dot.id, short(&dot.name, 32));
+                        }
+                    });
+                if selected != id {
+                    t.assistant_mode(selected);
+                }
+                if ui.button("+ Создать").clicked() {
+                    t.add_dot();
+                }
+            }
+        });
+        ui.label(label("Лимиты Codex", 13., colors.dim));
+    });
+    ui.push_id(id, |ui| {
+        CollapsingHeader::new(if id == session::PERSONAL {
+            "Личные инструкции"
+        } else {
+            "Имя и роль"
+        })
+        .default_open(id != session::PERSONAL && t.thread.is_empty())
+        .show(ui, |ui| {
+            let instructions = if let Some(dot) = t.p.dots.iter_mut().find(|d| d.id == id) {
+                ui.add(
+                    TextEdit::singleline(&mut dot.name)
+                        .hint_text("Имя")
+                        .char_limit(48),
+                );
+                &mut dot.role
+            } else {
+                &mut t.p.instructions
+            };
+            ui.add(
+                TextEdit::multiline(instructions)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(2)
+                    .hint_text(
+                        "Например, проверяй мои планы, отмечай риски и предлагай следующий шаг.",
+                    ),
+            );
+            ui.label(label(
+                "Сохраняется в этом профиле и применяется со следующего запроса.",
+                12.,
+                colors.dim,
+            ));
+        });
+    });
+    ui.separator();
+}
+
 fn chat(ui: &mut Ui, t: &mut Session) {
+    #[cfg(windows)]
+    if t.desktop_dot.open {
+        if ui.small_button("Открыть веб-версию Dot").clicked() {
+            t.desktop_dot.open = false;
+            t.dots.show_dots();
+            return;
+        }
+        ui.push_id(t.p.id, |ui| t.desktop_dot.render(ui));
+        return;
+    }
     if t.dots.open {
         dots_panel(ui, &mut t.dots);
         return;
@@ -2292,7 +2471,9 @@ fn chat(ui: &mut Ui, t: &mut Session) {
         return;
     }
     let colors = Palette::ui(ui);
-    if t.p.chat
+    if let Some(id) = t.p.assistant {
+        assistant_header(ui, t, id);
+    } else if t.p.chat
         && ui
             .add(
                 Button::new(label("Открыть ChatGPT в браузере ↗", 13., colors.accent)).frame(false),
@@ -2316,7 +2497,9 @@ fn chat(ui: &mut Ui, t: &mut Session) {
             mark(ui.painter(), r.center(), 30.);
             ui.add_space(6.);
             ui.label(title(
-                if t.p.chat {
+                if t.p.assistant.is_some() {
+                    "Какую задачу поручим?"
+                } else if t.p.chat {
                     "О чём поговорим?"
                 } else {
                     "Что будем создавать?"
@@ -2325,7 +2508,11 @@ fn chat(ui: &mut Ui, t: &mut Session) {
             ));
             if t.p.chat {
                 ui.label(label(
-                    "Беседа через Codex без подключения проекта",
+                    if t.p.assistant.is_some() {
+                        "Встроенный движок · без приложения Codex"
+                    } else {
+                        "Беседа через Codex без подключения проекта"
+                    },
                     14.,
                     colors.dim,
                 ));
@@ -2443,7 +2630,7 @@ fn transcript(ui: &mut Ui, t: &mut Session) {
     while i < t.messages.len() {
         let v = &t.messages[i];
         let key = (&t.thread, v["id"].as_str().unwrap_or_default(), i);
-        if !t.p.chat && is_action(v) {
+        if (!t.p.chat || t.p.assistant.is_some()) && is_action(v) {
             let size = t.messages[i..].iter().take_while(|m| is_action(m)).count();
             ui.push_id(key, |ui| action_group(ui, &t.messages[i..i + size]));
             i += size;
@@ -2468,14 +2655,16 @@ fn action_group(ui: &mut Ui, actions: &[Value]) {
         ("fileChange", "Изменяю файлы", "Правки файлов"),
         ("commandExecution", "Выполняю команды", "Команды"),
         ("webSearch", "Ищу в интернете", "Поиск"),
+        (
+            "collabAgentToolCall",
+            "Работа с помощниками",
+            "Действия помощников",
+        ),
         ("tools", "Использую инструменты", "Инструменты"),
     ] {
         let matches = |v: &Value| {
             if kind == "tools" {
-                matches!(
-                    v["type"].as_str(),
-                    Some("mcpToolCall" | "dynamicToolCall" | "collabAgentToolCall")
-                )
+                matches!(v["type"].as_str(), Some("mcpToolCall" | "dynamicToolCall"))
             } else {
                 v["type"] == kind
             }
@@ -3273,7 +3462,7 @@ impl Desk {
             .max_height((ui.ctx().screen_rect().height() - 246.).clamp(90., 380.))
             .show(ui, |ui| {
                 for thread in &t.archive.threads {
-                    if t.is_chat(thread) != t.p.chat {
+                    if !t.matches_mode(thread, t.p.chat, t.p.assistant) {
                         continue;
                     }
                     found = true;

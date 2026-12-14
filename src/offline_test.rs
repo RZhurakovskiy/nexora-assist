@@ -55,6 +55,15 @@ requires_openai_auth = false
             let mut body = vec![0; len];
             std::io::Read::read_exact(&mut reader, &mut body).unwrap();
             let body = String::from_utf8_lossy(&body);
+            if answer == "nexora_helper" {
+                assert!(body.contains("role_713"));
+                let request: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let tools = &request["tools"];
+                assert!(
+                    tools.to_string().contains("spawn_agent"),
+                    "agent tool missing"
+                );
+            }
             if matches!(answer, "nexora_blue" | "nexora_green") {
                 assert!(
                     body.contains("shared_memory_5248"),
@@ -109,6 +118,7 @@ requires_openai_auth = false
     t
 }
 
+#[track_caller]
 fn until(tabs: &mut [Session], ctx: &Context, predicate: impl Fn(&Session) -> bool) {
     let start = Instant::now();
     loop {
@@ -123,6 +133,42 @@ fn until(tabs: &mut [Session], ctx: &Context, predicate: impl Fn(&Session) -> bo
         assert!(start.elapsed() < Duration::from_secs(20), "engine timeout");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+#[ignore = "requires bundled Codex engine"]
+fn local_dot_has_agent_tools_and_separate_history() {
+    let ctx = Context::default();
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let mut t = fixture(&root, "nexora_helper", &ctx);
+    until(std::slice::from_mut(&mut t), &ctx, |t| {
+        t.state == State::Offline
+    });
+    t.state = State::Ready;
+    t.add_dot();
+    t.p.dots[0].role = "role_713".into();
+    t.draft = "nexora_helper".into();
+    t.submit();
+    until(std::slice::from_mut(&mut t), &ctx, |t| !t.busy);
+    assert!(t.messages.iter().any(|m| m["text"] == "nexora_helper"));
+    t.list();
+    until(std::slice::from_mut(&mut t), &ctx, |t| !t.listing());
+    assert!(
+        t.threads
+            .iter()
+            .any(|v| t.matches_mode(v, true, t.p.assistant)),
+        "{:?}",
+        t.threads
+    );
+    let id = t.thread.clone();
+    t.assistant_mode(session::PERSONAL);
+    assert!(t.thread.is_empty());
+    t.assistant_mode(t.p.dots[0].id);
+    until(std::slice::from_mut(&mut t), &ctx, |t| !t.busy);
+    assert_eq!(t.thread, id);
+    assert!(t.messages.iter().any(|m| m["text"] == "nexora_helper"));
+    drop(t);
+    let _ = fs::remove_dir_all(root);
 }
 
 const SCREEN_REPLY: &str = "nexora_preview ![Окно](screenshots/nexora-window.png)";

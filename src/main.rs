@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod browser;
+#[cfg(windows)]
+mod dot;
 mod engine;
 mod live;
 mod markdown;
@@ -134,7 +136,10 @@ impl Desk {
                 t.preview.sync(frame, ctx, &path, active && !t.dots.open);
             }
             if t.dots.loaded() || t.dots.open {
-                let path = self.root.join("browser-data").join(format!("dots-{}", t.p.id));
+                let path = self
+                    .root
+                    .join("browser-data")
+                    .join(format!("dots-{}", t.p.id));
                 t.dots.sync(frame, ctx, &path, active);
             }
         }
@@ -257,6 +262,10 @@ impl Desk {
         } else {
             t.preview.open = false;
             t.dots.open = false;
+            #[cfg(windows)]
+            {
+                t.desktop_dot.open = false;
+            }
         }
         ctx.request_repaint();
     }
@@ -387,6 +396,10 @@ fn spark() -> IconData {
         .expect("embedded icon")
 }
 fn run() -> Result<(), String> {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|s| s == "--dot") {
+        return dot::run();
+    }
     browser::configure();
     #[cfg(windows)]
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Недоступен LOCALAPPDATA")?)

@@ -58,6 +58,7 @@ if ($RunTests) {
 cargo build --release --locked
 if ($LASTEXITCODE) { throw 'Build failed' }
 Copy-Item -LiteralPath (Join-Path $target 'release/nexora-assist.exe') -Destination $package
+Copy-Item -LiteralPath 'Nexora-Dot.ps1' -Destination $package
 Copy-Item -LiteralPath 'LICENSE','NOTICE','README.md','DATA.md','CHANGES-1.0.0.md','licenses' -Destination $package -Recurse
 $hostTriple = ((rustc -vV | Select-String '^host: ').Line -split ' ')[1]
 $crates = cargo metadata --format-version 1 --filter-platform $hostTriple --locked | ConvertFrom-Json

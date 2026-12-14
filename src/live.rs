@@ -16,7 +16,8 @@ fn phase(kind: &str) -> &'static str {
         "agentMessage" => "Отвечаю…",
         "commandExecution" => "Выполняю команду…",
         "fileChange" => "Изменяю файлы…",
-        "mcpToolCall" | "dynamicToolCall" | "collabAgentToolCall" => "Вызываю инструмент…",
+        "collabAgentToolCall" => "Работаю с помощниками…",
+        "mcpToolCall" | "dynamicToolCall" => "Вызываю инструмент…",
         "webSearch" => "Ищу в интернете…",
         "plan" => "Составляю план…",
         "contextCompaction" => "Сжимаю контекст…",
@@ -32,9 +33,10 @@ fn trim_output(s: &mut String) {
 }
 pub fn memory_part(index: usize, part: &Value) -> bool {
     index > 0
-        && part["text"]
-            .as_str()
-            .is_some_and(|text| text.starts_with(crate::session::MEMORY_PREFIX))
+        && part["text"].as_str().is_some_and(|text| {
+            text.starts_with(crate::session::MEMORY_PREFIX)
+                || text.starts_with(crate::session::ASSISTANT_PREFIX)
+        })
 }
 // The session holds thumbnails separately. Keep encoded data out of the transcript.
 fn display_content(content: &Value) -> Value {

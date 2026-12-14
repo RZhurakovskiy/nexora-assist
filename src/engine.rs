@@ -41,6 +41,9 @@ impl Engine {
             "bin/codex"
         };
         let mut cmd = Command::new(dir.join(executable));
+        // The offline test server listens only on this machine.
+        #[cfg(test)]
+        cmd.env("NO_PROXY", "127.0.0.1,localhost");
         for (k, _) in env::vars_os() {
             let key = k.to_string_lossy().to_ascii_uppercase();
             if key.starts_with("CODEX_")
